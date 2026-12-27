@@ -181,6 +181,7 @@ import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import com.example.ui.components.InAppCourseVideoPlayer
+import com.example.ui.components.DualAudioEpisodePlayer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -7908,7 +7909,31 @@ private fun CourseDetailContent(
                 }
             }
 
-            androidx.compose.runtime.key(course.id) {
+            androidx.compose.runtime.key(course.id, activeEpisode?.id) {
+                // TEST BUILD: USA Full Course Episode 1 par ek-file dual-audio
+                // (Hindi + English track) native player. Baki sab episodes
+                // purane player par hi chalte hain.
+                if (course.id == "course_38141114" && activeEpisode?.episodeNumber == 1) {
+                    DualAudioEpisodePlayer(
+                        videoUrl = "https://muse.ai/files/1555018634356445/3761314617364810/yjfr2clur95yeslcrsdmmxm5/Episode01-Hindi-English-DualAudio.mp4",
+                        episodeTitle = activeEpisode?.title ?: course.title,
+                        initialPositionSec = initialPos,
+                        onPlaybackPositionUpdate = { pos ->
+                            currentPlaybackPositionSec = pos
+                            viewModel.savePlaybackPosition(epKey, pos)
+                        },
+                        onIsPlayingChanged = { playing ->
+                            isCurrentlyPlaying = playing
+                            viewModel.isCourseEpisodePlaying.value = playing
+                        },
+                        onEpisodeCompleted = {
+                            activeEpisode?.id?.let { epId ->
+                                viewModel.markEpisodeWatched(course.id, epId)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
                 InAppCourseVideoPlayer(
                     videoUrl = activeVideo,
                     episodeTitle = activeEpisode?.title ?: course.title,
@@ -7958,6 +7983,7 @@ private fun CourseDetailContent(
                     isPreservedForFloating = { isPreservedForFloating },
                     modifier = Modifier.fillMaxWidth()
                 )
+                }
                 LaunchedEffect(activeVideo) {
                     val floating = viewModel.floatingPlayerState.value
                     if (floating != null) {
