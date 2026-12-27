@@ -90,6 +90,16 @@ class LocalStore(context: Context) {
                         put("duration", ep.duration)
                         put("notesUrl", ep.notesUrl)
                         put("isFree", ep.isFree)
+                        if (ep.dubbedTracks.isNotEmpty()) {
+                            val dubArr = org.json.JSONArray()
+                            for (t in ep.dubbedTracks) {
+                                dubArr.put(org.json.JSONObject().apply {
+                                    put("title", t.title)
+                                    put("url", t.url)
+                                })
+                            }
+                            put("dubbedTracks", dubArr)
+                        }
                     }
                     epArr.put(epObj)
                 }
@@ -142,7 +152,24 @@ class LocalStore(context: Context) {
                                 videoUrl = epObj.optString("videoUrl", ""),
                                 duration = epObj.optString("duration", ""),
                                 notesUrl = epObj.optString("notesUrl", ""),
-                                isFree = epObj.optBoolean("isFree", false)
+                                isFree = epObj.optBoolean("isFree", false),
+                                dubbedTracks = run {
+                                    val dl = mutableListOf<com.example.data.model.DubbedAudioTrack>()
+                                    val dArr = epObj.optJSONArray("dubbedTracks")
+                                    if (dArr != null) {
+                                        for (k in 0 until dArr.length()) {
+                                            val o = dArr.optJSONObject(k) ?: continue
+                                            val u = o.optString("url", "").trim()
+                                            if (u.isNotEmpty()) dl.add(
+                                                com.example.data.model.DubbedAudioTrack(
+                                                    title = o.optString("title", "").trim().ifEmpty { "Audio ${k + 1}" },
+                                                    url = u
+                                                )
+                                            )
+                                        }
+                                    }
+                                    dl
+                                }
                             )
                         )
                     }

@@ -1,5 +1,12 @@
 package com.example.data.model
 
+// Admin ke diye hue dubbed audio track: title admin khud likhta hai
+// (English / Hindi / koi bhi language), url direct audio file ka link.
+data class DubbedAudioTrack(
+    val title: String = "",
+    val url: String = ""
+)
+
 data class CourseEpisode(
     val id: String = "",
     val episodeNumber: Int = 1,
@@ -8,7 +15,8 @@ data class CourseEpisode(
     val videoUrl: String = "",
     val duration: String = "",
     val notesUrl: String = "",
-    val isFree: Boolean = false
+    val isFree: Boolean = false,
+    val dubbedTracks: List<DubbedAudioTrack> = emptyList()
 )
 
 data class Course(

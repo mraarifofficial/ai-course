@@ -394,6 +394,32 @@ class SupabaseDbManager(
         }
     }
 
+    // Episode JSON se dubbed audio tracks (purane episodes me ye field nahi
+    // hota, tab empty list — backward compatible)
+    private fun parseDubbedTracks(epObj: JSONObject): List<com.example.data.model.DubbedAudioTrack> {
+        val list = mutableListOf<com.example.data.model.DubbedAudioTrack>()
+        try {
+            val raw = epObj.opt("dubbedTracks")
+            val arr = when (raw) {
+                is JSONArray -> raw
+                is String -> try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+                else -> JSONArray()
+            }
+            for (k in 0 until arr.length()) {
+                val o = arr.optJSONObject(k) ?: continue
+                val title = o.optString("title", "").trim()
+                val url = o.optString("url", "").trim()
+                if (url.isNotEmpty()) {
+                    list.add(com.example.data.model.DubbedAudioTrack(
+                        title = title.ifEmpty { "Audio ${k + 1}" },
+                        url = url
+                    ))
+                }
+            }
+        } catch (_: Exception) {}
+        return list
+    }
+
     private suspend fun fetchCourses() {
         try {
             val res = client.get("/rest/v1/courses?select=*&order=created_at.desc")
@@ -424,7 +450,8 @@ class SupabaseDbManager(
                                 videoUrl = epObj.optString("videoUrl", ""),
                                 duration = epObj.optString("duration", ""),
                                 notesUrl = epObj.optString("notesUrl", ""),
-                                isFree = epObj.optBoolean("isFree", j == 0)
+                                isFree = epObj.optBoolean("isFree", j == 0),
+                                dubbedTracks = parseDubbedTracks(epObj)
                             )
                         )
                     }
@@ -964,6 +991,16 @@ class SupabaseDbManager(
                     put("duration", ep.duration)
                     put("notesUrl", ep.notesUrl)
                     put("isFree", ep.isFree)
+                    if (ep.dubbedTracks.isNotEmpty()) {
+                        val dubArr = JSONArray()
+                        for (t in ep.dubbedTracks) {
+                            dubArr.put(JSONObject().apply {
+                                put("title", t.title)
+                                put("url", t.url)
+                            })
+                        }
+                        put("dubbedTracks", dubArr)
+                    }
                 })
             }
 

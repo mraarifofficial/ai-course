@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
@@ -469,6 +470,9 @@ fun InAppCourseVideoPlayer(
     // long-press 2x, seek bar) lekin PiP bilkul nahi — na JS bridge, na floating preserve,
     // na background/resume par auto-play. Default true par episode behavior unchanged hai.
     allowPictureInPicture: Boolean = true,
+    // Admin ke diye hue dubbed audio tracks (title + audio link).
+    // Khali ho to settings menu me "Audio Dubbed" option nahi dikhta.
+    dubbedTracks: List<com.example.data.model.DubbedAudioTrack> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -507,6 +511,9 @@ fun InAppCourseVideoPlayer(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
+    var showDubbedSheet by remember { mutableStateOf(false) }
+    // -1 = Original audio, 0.. = dubbedTracks[index]
+    var selectedDubbedIndex by remember { mutableIntStateOf(-1) }
 
     // Progress Bar and Scrubber states
     var currentPositionSec by remember { mutableFloatStateOf(initialPositionSec.toFloat()) }
@@ -708,6 +715,33 @@ fun InAppCourseVideoPlayer(
 
             try {
                 resumeTimers()
+            } catch (_: Exception) {}
+        }
+    }
+
+    // Audio Dubbed select: -1 = Original, warna dubbed track ka audio
+    // video ke saath sync chalega (JS side window.setDubbedAudio)
+    fun selectDubbedAudio(index: Int) {
+        selectedDubbedIndex = index
+        val url = if (index >= 0) dubbedTracks.getOrNull(index)?.url.orEmpty() else ""
+        val escaped = url.replace("\\", "\\\\").replace("'", "\\'")
+        try {
+            webView.evaluateJavascript(
+                "if (typeof window.setDubbedAudio === 'function') window.setDubbedAudio('$escaped');",
+                null
+            )
+        } catch (_: Exception) {}
+    }
+
+    // Episode badle to audio wapas Original par
+    LaunchedEffect(cleanUrl) {
+        if (selectedDubbedIndex != -1) {
+            selectedDubbedIndex = -1
+            try {
+                webView.evaluateJavascript(
+                    "if (typeof window.setDubbedAudio === 'function') window.setDubbedAudio('');",
+                    null
+                )
             } catch (_: Exception) {}
         }
     }
@@ -1725,7 +1759,7 @@ fun InAppCourseVideoPlayer(
                             }
 
                             // In-Fullscreen Settings / Quality / Speed Overlay
-                            if (showSettingsSheet || showQualitySheet || showSpeedSheet) {
+                            if (showSettingsSheet || showQualitySheet || showSpeedSheet || showDubbedSheet) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -1734,6 +1768,7 @@ fun InAppCourseVideoPlayer(
                                             showSettingsSheet = false
                                             showQualitySheet = false
                                             showSpeedSheet = false
+                                            showDubbedSheet = false
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -1800,6 +1835,31 @@ fun InAppCourseVideoPlayer(
                                                         }
                                                     }
                                                 }
+                                            } else if (showDubbedSheet) {
+                                                Text("Audio Dubbed", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                                Spacer(modifier = Modifier.height(12.dp))
+                                                val dubbedOptions = listOf("Original" to -1) + dubbedTracks.mapIndexed { idx, t -> t.title to idx }
+                                                dubbedOptions.forEach { (label, idx) ->
+                                                    val isSelected = selectedDubbedIndex == idx
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(if (isSelected) Color(0xFF334155) else Color.Transparent)
+                                                            .clickable {
+                                                                selectDubbedAudio(idx)
+                                                                showDubbedSheet = false
+                                                            }
+                                                            .padding(vertical = 10.dp, horizontal = 12.dp),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(label, color = if (isSelected) Color(0xFF38BDF8) else Color.White, fontSize = 14.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal)
+                                                        if (isSelected) {
+                                                            Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
+                                                        }
+                                                    }
+                                                }
                                             } else {
                                                 Text("Video Settings", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                                 Spacer(modifier = Modifier.height(14.dp))
@@ -1826,6 +1886,20 @@ fun InAppCourseVideoPlayer(
                                                 ) {
                                                     Text("Playback Speed", color = Color.White, fontSize = 14.sp)
                                                     Text(if (playbackSpeed == 1.0f) "Normal" else "${playbackSpeed}x", color = Color(0xFF94A3B8), fontSize = 13.sp)
+                                                }
+                                                if (dubbedTracks.isNotEmpty()) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .clickable { showSettingsSheet = false; showDubbedSheet = true }
+                                                            .padding(vertical = 12.dp, horizontal = 8.dp),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text("Audio Dubbed", color = Color.White, fontSize = 14.sp)
+                                                        Text(if (selectedDubbedIndex < 0) "Original" else dubbedTracks.getOrNull(selectedDubbedIndex)?.title.orEmpty(), color = Color(0xFF94A3B8), fontSize = 13.sp)
+                                                    }
                                                 }
                                             }
                                         }
@@ -1950,6 +2024,48 @@ fun InAppCourseVideoPlayer(
                         tint = AppColors.textSecondary,
                         modifier = Modifier.size(16.dp)
                     )
+                }
+
+                // Row 3: Audio Dubbed (sirf jab admin ne dubbed track diya ho)
+                if (dubbedTracks.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                showSettingsSheet = false
+                                showDubbedSheet = true
+                            }
+                            .padding(vertical = 14.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Language,
+                            contentDescription = null,
+                            tint = AppColors.textPrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Text(
+                            text = "Audio Dubbed",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppColors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = if (selectedDubbedIndex < 0) "Original" else dubbedTracks.getOrNull(selectedDubbedIndex)?.title.orEmpty(),
+                            fontSize = 13.sp,
+                            color = AppColors.textSecondary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = null,
+                            tint = AppColors.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(20.dp))
@@ -2077,6 +2193,74 @@ fun InAppCourseVideoPlayer(
                                 playbackSpeed = speedVal
                                 showSpeedSheet = false
                                 webView.evaluateJavascript("setSpeed($speedVal);", null)
+                            }
+                            .padding(vertical = 12.dp, horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 15.sp,
+                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isSel) BrandPrimary else AppColors.textPrimary
+                        )
+                        if (isSel) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Selected",
+                                tint = BrandPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+
+    // 6. AUDIO DUBBED BOTTOM SHEET (Portrait mode only)
+    if (!isFullscreen && showDubbedSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showDubbedSheet = false },
+            sheetState = sheetState,
+            containerColor = AppColors.surface,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 10.dp, bottom = 12.dp)
+                        .width(42.dp)
+                        .height(4.dp)
+                        .background(if (AppColors.isDark) Color(0xFF475569) else Color(0xFFCBD5E1), RoundedCornerShape(2.dp))
+                )
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "Audio Dubbed  •  ${if (selectedDubbedIndex < 0) "Original" else dubbedTracks.getOrNull(selectedDubbedIndex)?.title.orEmpty()}",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AppColors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+
+                val dubbedOptions = listOf("Original" to -1) + dubbedTracks.mapIndexed { idx, t -> t.title to idx }
+                dubbedOptions.forEach { (label, idx) ->
+                    val isSel = selectedDubbedIndex == idx
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                selectDubbedAudio(idx)
+                                showDubbedSheet = false
                             }
                             .padding(vertical = 12.dp, horizontal = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2472,6 +2656,7 @@ fun buildUniversalPlayerHtml(
 
     function cleanupCurrentPlayer() {
       currentEpisodeLoadSeq++;
+      if (typeof stopDubbedAudio === 'function') stopDubbedAudio();
 
       if (currentHls) {
         try {
@@ -2558,29 +2743,105 @@ fun buildUniversalPlayerHtml(
     /* ==========================================================
        7. WIRE HTML5 VIDEO EVENTS
        ========================================================== */
+    /* ==========================================================
+       AUDIO DUBBED: alag audio file video ke saath sync chalti hai.
+       Original = video ki apni awaaz. Dubbed select karne par video
+       mute ho jata hai aur dubbed audio wahi position se bajta hai.
+       Play/pause/seek/speed/buffering sab video ke saath sync rehte hain.
+       ========================================================== */
+    var dubbedAudioEl = null;
+    var dubbedAudioUrl = "";
+
+    function dubbedVideoEl() {
+      return (typeof currentVideoEl !== 'undefined' && currentVideoEl)
+        ? currentVideoEl : document.querySelector('video');
+    }
+
+    function syncDubbedAudio(forceSeek) {
+      if (!dubbedAudioEl || !dubbedAudioUrl) return;
+      var v = dubbedVideoEl();
+      if (!v) return;
+      try {
+        dubbedAudioEl.playbackRate = v.playbackRate || 1;
+        var drift = Math.abs((dubbedAudioEl.currentTime || 0) - (v.currentTime || 0));
+        if (forceSeek || drift > 0.35) {
+          dubbedAudioEl.currentTime = v.currentTime || 0;
+        }
+        if (v.paused || v.ended) {
+          if (!dubbedAudioEl.paused) dubbedAudioEl.pause();
+        } else {
+          if (dubbedAudioEl.paused) dubbedAudioEl.play().catch(function(){});
+        }
+      } catch(e){}
+    }
+
+    window.setDubbedAudio = function(url) {
+      dubbedAudioUrl = url || "";
+      var v = dubbedVideoEl();
+      if (!dubbedAudioUrl) {
+        // Original audio wapas
+        if (dubbedAudioEl) { try { dubbedAudioEl.pause(); } catch(e){} }
+        if (v) v.muted = false;
+        return;
+      }
+      if (!dubbedAudioEl) {
+        dubbedAudioEl = new Audio();
+        dubbedAudioEl.preload = "auto";
+      }
+      if (dubbedAudioEl.src !== dubbedAudioUrl) {
+        dubbedAudioEl.src = dubbedAudioUrl;
+        dubbedAudioEl.load();
+      }
+      if (v) v.muted = true;
+      syncDubbedAudio(true);
+    };
+
+    function stopDubbedAudio() {
+      dubbedAudioUrl = "";
+      if (dubbedAudioEl) {
+        try { dubbedAudioEl.pause(); dubbedAudioEl.removeAttribute("src"); dubbedAudioEl.load(); } catch(e){}
+      }
+      var v = dubbedVideoEl();
+      if (v) v.muted = false;
+    }
+
     function wireVideoElementEvents(video) {
       video.onplay = function() {
         if (window.AndroidBridge && window.AndroidBridge.onPlayState) window.AndroidBridge.onPlayState(true);
         if (window.AndroidBridge && window.AndroidBridge.onBuffering) window.AndroidBridge.onBuffering(false);
+        syncDubbedAudio(true);
       };
       video.onpause = function() {
         if (window.AndroidBridge && window.AndroidBridge.onPlayState) window.AndroidBridge.onPlayState(false);
         if (window.AndroidBridge && window.AndroidBridge.onPositionSnapshot) window.AndroidBridge.onPositionSnapshot(video.currentTime);
+        syncDubbedAudio(false);
       };
       video.ontimeupdate = function() {
         if (window.AndroidBridge && window.AndroidBridge.onTimeUpdate) {
           window.AndroidBridge.onTimeUpdate(video.currentTime, video.duration || 0);
         }
+        syncDubbedAudio(false);
       };
       video.onwaiting = function() {
         if (window.AndroidBridge && window.AndroidBridge.onBuffering) window.AndroidBridge.onBuffering(true);
+        if (dubbedAudioEl && !dubbedAudioEl.paused) { try { dubbedAudioEl.pause(); } catch(e){} }
       };
       video.onplaying = function() {
         if (window.AndroidBridge && window.AndroidBridge.onBuffering) window.AndroidBridge.onBuffering(false);
+        syncDubbedAudio(true);
       };
       video.onended = function() {
         if (window.AndroidBridge && window.AndroidBridge.onVideoCompleted) window.AndroidBridge.onVideoCompleted();
+        syncDubbedAudio(false);
       };
+      if (!video.dataset.dubbedWired) {
+        video.dataset.dubbedWired = "1";
+        video.addEventListener('seeking', function() { syncDubbedAudio(true); });
+        video.addEventListener('seeked', function() { syncDubbedAudio(true); });
+        video.addEventListener('ratechange', function() { syncDubbedAudio(false); });
+      }
+      // Naya video element aaya aur dubbed pehle se select hai to mute rakho
+      if (dubbedAudioUrl) video.muted = true;
     }
 
     /* ==========================================================
@@ -3406,6 +3667,7 @@ fun buildUniversalPlayerHtml(
 
     window.setSpeed = function(rate) {
       if (currentVideoEl) currentVideoEl.playbackRate = rate;
+      if (typeof dubbedAudioEl !== 'undefined' && dubbedAudioEl) dubbedAudioEl.playbackRate = rate;
       sendIframeCommand("setPlaybackRate", rate);
       if (activeVideoType === "youtube") {
         if (ytPlayer && typeof ytPlayer.setPlaybackRate === 'function') ytPlayer.setPlaybackRate(rate);

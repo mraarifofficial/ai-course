@@ -181,7 +181,6 @@ import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import com.example.ui.components.InAppCourseVideoPlayer
-import com.example.ui.components.DualAudioEpisodePlayer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -7910,66 +7909,21 @@ private fun CourseDetailContent(
             }
 
             androidx.compose.runtime.key(course.id, activeEpisode?.id) {
-                // TEST BUILD: USA course (Hindi wala course_38141114 aur
-                // English wala course_d5fa006f, dono) ke Episode 1 par ek-file
-                // dual-audio (Hindi + English track) native player.
-                // Pehle sirf Hindi course id match hota tha, isliye English
-                // course par switch option nahi dikha. Baki sab episodes
-                // purane player par hi chalte hain.
-                val isUsaCourse = course.id == "course_38141114" ||
-                    course.id == "course_d5fa006f" ||
-                    course.title.contains("USA", ignoreCase = true)
-                val isFirstEpisode = activeEpisode?.episodeNumber == 1 ||
-                    currentEpisodeIndex == 0 ||
-                    activeEpisode?.title?.contains("Course Overview", ignoreCase = true) == true
-                if (isUsaCourse && isFirstEpisode) {
-                    DualAudioEpisodePlayer(
-                        videoUrl = "https://muse.ai/files/1555018634356445/3761314617364810/yjfr2clur95yeslcrsdmmxm5/Episode01-Hindi-English-DualAudio.mp4",
-                        episodeTitle = activeEpisode?.title ?: course.title,
-                        hasPrevEpisode = currentEpisodeIndex > 0,
-                        hasNextEpisode = currentEpisodeIndex < displayEpisodes.size - 1,
-                        onPrevEpisode = if (displayEpisodes.size > 1) {
-                            {
-                                if (currentEpisodeIndex > 0) {
-                                    val prevEp = displayEpisodes[currentEpisodeIndex - 1]
-                                    if (isOwned || prevEp.isFree) {
-                                        activeEpisode = prevEp
-                                    } else {
-                                        viewModel.showToast("Previous episode is locked. Buy full course to unlock.")
-                                    }
-                                }
-                            }
-                        } else null,
-                        onNextEpisode = if (displayEpisodes.size > 1) {
-                            {
-                                if (currentEpisodeIndex < displayEpisodes.size - 1) {
-                                    val nextEp = displayEpisodes[currentEpisodeIndex + 1]
-                                    if (isOwned || nextEp.isFree) {
-                                        activeEpisode = nextEp
-                                    } else {
-                                        viewModel.showToast("Next episode is locked. Buy full course to unlock.")
-                                    }
-                                }
-                            }
-                        } else null,
-                        episodeIndexText = if (displayEpisodes.isNotEmpty()) "Ep. ${(currentEpisodeIndex + 1).coerceAtLeast(1)} / ${displayEpisodes.size}" else "",
-                        initialPositionSec = initialPos,
-                        onPlaybackPositionUpdate = { pos ->
-                            currentPlaybackPositionSec = pos
-                            viewModel.savePlaybackPosition(epKey, pos)
-                        },
-                        onIsPlayingChanged = { playing ->
-                            isCurrentlyPlaying = playing
-                            viewModel.isCourseEpisodePlaying.value = playing
-                        },
-                        onEpisodeCompleted = {
-                            activeEpisode?.id?.let { epId ->
-                                viewModel.markEpisodeWatched(course.id, epId)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
+                // Purana wala hi player sab episodes par. Admin ne episode me
+                // dubbed audio tracks diye hon to settings menu me Quality /
+                // Playback ke niche "Audio Dubbed" option aata hai.
+                // TEST fallback: USA Full Course Episode 1 par English dubbed
+                // track pehle se (admin wala track ho to wahi chalega).
+                val episodeDubbedTracks = activeEpisode?.dubbedTracks.orEmpty().ifEmpty {
+                    if (course.id == "course_38141114" && activeEpisode?.episodeNumber == 1) {
+                        listOf(
+                            com.example.data.model.DubbedAudioTrack(
+                                title = "English",
+                                url = "https://muse.ai/files/1555018634356445/1965393131287965/nkyn5s5aasj5lh5tgkg4f8xa/Episode01-English-Dubbed.m4a"
+                            )
+                        )
+                    } else emptyList()
+                }
                 InAppCourseVideoPlayer(
                     videoUrl = activeVideo,
                     episodeTitle = activeEpisode?.title ?: course.title,
@@ -8005,6 +7959,7 @@ private fun CourseDetailContent(
                         }
                     },
                     episodeIndexText = if (displayEpisodes.isNotEmpty()) "Ep. ${(currentEpisodeIndex + 1).coerceAtLeast(1)} / ${displayEpisodes.size}" else "",
+                    dubbedTracks = episodeDubbedTracks,
                     initialPositionSec = initialPos,
                     onPlaybackPositionUpdate = { pos ->
                         currentPlaybackPositionSec = pos
@@ -8019,7 +7974,6 @@ private fun CourseDetailContent(
                     isPreservedForFloating = { isPreservedForFloating },
                     modifier = Modifier.fillMaxWidth()
                 )
-                }
                 LaunchedEffect(activeVideo) {
                     val floating = viewModel.floatingPlayerState.value
                     if (floating != null) {

@@ -4525,6 +4525,7 @@ private fun EpisodesManagementDialog(
     var episodeDuration by remember { mutableStateOf("") }
     var episodeNotesUrl by remember { mutableStateOf("") }
     var isFree by remember { mutableStateOf(false) }
+    val newDubbedTracks = remember { mutableStateListOf<com.example.data.model.DubbedAudioTrack>() }
     var showAddEpisodeForm by remember { mutableStateOf(false) }
     var episodeSearch by remember { mutableStateOf("") }
 
@@ -4630,6 +4631,9 @@ private fun EpisodesManagementDialog(
                             }
                             Spacer(modifier = Modifier.height(10.dp))
 
+                            DubbedTracksEditor(tracks = newDubbedTracks)
+                            Spacer(modifier = Modifier.height(10.dp))
+
                             // Access Type Selector (Paid vs Free Preview)
                             Row(
                                 modifier = Modifier
@@ -4676,7 +4680,11 @@ private fun EpisodesManagementDialog(
                                             videoUrl = episodeVideoUrl.trim(),
                                             duration = episodeDuration.trim(),
                                             notesUrl = episodeNotesUrl.trim(),
-                                            isFree = isFree
+                                            isFree = isFree,
+                                            dubbedTracks = newDubbedTracks
+                                                .map { it.copy(title = it.title.trim(), url = it.url.trim()) }
+                                                .filter { it.url.isNotEmpty() }
+                                                .map { if (it.title.isEmpty()) it.copy(title = "English") else it }
                                         )
                                         onAddEpisode(newEp)
                                         episodeTitle = ""
@@ -4684,6 +4692,7 @@ private fun EpisodesManagementDialog(
                                         episodeDuration = ""
                                         episodeNotesUrl = ""
                                         isFree = false
+                                        newDubbedTracks.clear()
                                         showAddEpisodeForm = false
                                     }
                                 },
@@ -5281,6 +5290,66 @@ private fun EditCourseDialog(
     )
 }
 
+// Audio Dubbed tracks editor: admin har track ka title khud likhta hai
+// (English / Hindi / koi bhi language) aur audio file ka direct link dalta hai.
+@Composable
+private fun DubbedTracksEditor(
+    tracks: MutableList<com.example.data.model.DubbedAudioTrack>
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Audio Dubbed Tracks", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = TextMain)
+            TextButton(onClick = {
+                tracks.add(com.example.data.model.DubbedAudioTrack(title = "", url = ""))
+            }) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Add Track", fontSize = 12.sp)
+            }
+        }
+        Text(
+            "Player ke settings me Quality / Playback ke niche \"Audio Dubbed\" me ye titles dikhenge. Audio file ka direct link dalo (mp3/m4a).",
+            fontSize = 11.sp,
+            color = TextSecondary
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        tracks.forEachIndexed { index, track ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = track.title,
+                    onValueChange = { tracks[index] = track.copy(title = it) },
+                    label = { Text("Title") },
+                    placeholder = { Text("English") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(0.35f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                OutlinedTextField(
+                    value = track.url,
+                    onValueChange = { tracks[index] = track.copy(url = it) },
+                    label = { Text("Audio Link") },
+                    placeholder = { Text("https://.../audio.m4a") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(0.65f)
+                )
+                IconButton(onClick = { tracks.removeAt(index) }) {
+                    Icon(Icons.Default.Delete, contentDescription = "Remove Track", tint = Color(0xFFDC2626), modifier = Modifier.size(20.dp))
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
 // 11. EDIT EPISODE DIALOG
 @Composable
 private fun EditEpisodeDialog(
@@ -5294,6 +5363,9 @@ private fun EditEpisodeDialog(
     var episodeDuration by remember(episode) { mutableStateOf(episode.duration) }
     var episodeNotesUrl by remember(episode) { mutableStateOf(episode.notesUrl) }
     var isFree by remember(episode) { mutableStateOf(episode.isFree) }
+    val dubbedTracks = remember(episode) {
+        mutableStateListOf<com.example.data.model.DubbedAudioTrack>().apply { addAll(episode.dubbedTracks) }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -5351,6 +5423,9 @@ private fun EditEpisodeDialog(
                 }
                 Spacer(modifier = Modifier.height(12.dp))
 
+                DubbedTracksEditor(tracks = dubbedTracks)
+                Spacer(modifier = Modifier.height(12.dp))
+
                 // Free Preview vs Paid Switch
                 Row(
                     modifier = Modifier
@@ -5396,7 +5471,11 @@ private fun EditEpisodeDialog(
                             videoUrl = episodeVideoUrl.trim(),
                             duration = episodeDuration.trim(),
                             notesUrl = episodeNotesUrl.trim(),
-                            isFree = isFree
+                            isFree = isFree,
+                            dubbedTracks = dubbedTracks
+                                .map { it.copy(title = it.title.trim(), url = it.url.trim()) }
+                                .filter { it.url.isNotEmpty() }
+                                .map { if (it.title.isEmpty()) it.copy(title = "English") else it }
                         )
                     )
                 }
