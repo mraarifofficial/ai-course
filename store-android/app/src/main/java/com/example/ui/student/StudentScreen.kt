@@ -7910,13 +7910,49 @@ private fun CourseDetailContent(
             }
 
             androidx.compose.runtime.key(course.id, activeEpisode?.id) {
-                // TEST BUILD: USA Full Course Episode 1 par ek-file dual-audio
-                // (Hindi + English track) native player. Baki sab episodes
+                // TEST BUILD: USA course (Hindi wala course_38141114 aur
+                // English wala course_d5fa006f, dono) ke Episode 1 par ek-file
+                // dual-audio (Hindi + English track) native player.
+                // Pehle sirf Hindi course id match hota tha, isliye English
+                // course par switch option nahi dikha. Baki sab episodes
                 // purane player par hi chalte hain.
-                if (course.id == "course_38141114" && activeEpisode?.episodeNumber == 1) {
+                val isUsaCourse = course.id == "course_38141114" ||
+                    course.id == "course_d5fa006f" ||
+                    course.title.contains("USA", ignoreCase = true)
+                val isFirstEpisode = activeEpisode?.episodeNumber == 1 ||
+                    currentEpisodeIndex == 0 ||
+                    activeEpisode?.title?.contains("Course Overview", ignoreCase = true) == true
+                if (isUsaCourse && isFirstEpisode) {
                     DualAudioEpisodePlayer(
                         videoUrl = "https://muse.ai/files/1555018634356445/3761314617364810/yjfr2clur95yeslcrsdmmxm5/Episode01-Hindi-English-DualAudio.mp4",
                         episodeTitle = activeEpisode?.title ?: course.title,
+                        hasPrevEpisode = currentEpisodeIndex > 0,
+                        hasNextEpisode = currentEpisodeIndex < displayEpisodes.size - 1,
+                        onPrevEpisode = if (displayEpisodes.size > 1) {
+                            {
+                                if (currentEpisodeIndex > 0) {
+                                    val prevEp = displayEpisodes[currentEpisodeIndex - 1]
+                                    if (isOwned || prevEp.isFree) {
+                                        activeEpisode = prevEp
+                                    } else {
+                                        viewModel.showToast("Previous episode is locked. Buy full course to unlock.")
+                                    }
+                                }
+                            }
+                        } else null,
+                        onNextEpisode = if (displayEpisodes.size > 1) {
+                            {
+                                if (currentEpisodeIndex < displayEpisodes.size - 1) {
+                                    val nextEp = displayEpisodes[currentEpisodeIndex + 1]
+                                    if (isOwned || nextEp.isFree) {
+                                        activeEpisode = nextEp
+                                    } else {
+                                        viewModel.showToast("Next episode is locked. Buy full course to unlock.")
+                                    }
+                                }
+                            }
+                        } else null,
+                        episodeIndexText = if (displayEpisodes.isNotEmpty()) "Ep. ${(currentEpisodeIndex + 1).coerceAtLeast(1)} / ${displayEpisodes.size}" else "",
                         initialPositionSec = initialPos,
                         onPlaybackPositionUpdate = { pos ->
                             currentPlaybackPositionSec = pos
