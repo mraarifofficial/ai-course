@@ -7919,7 +7919,7 @@ private fun CourseDetailContent(
                         listOf(
                             com.example.data.model.DubbedAudioTrack(
                                 title = "English",
-                                url = "https://archive.org/download/english-audio-ep1/Episode01-English-Dubbed.m4a"
+                                url = "https://archive.org/download/english-audio-ep1/Episode01-English-Dubbed-64k.m4a"
                             )
                         )
                     } else emptyList()
