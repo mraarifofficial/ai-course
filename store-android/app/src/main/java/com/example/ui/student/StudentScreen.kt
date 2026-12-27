@@ -7919,7 +7919,7 @@ private fun CourseDetailContent(
                         listOf(
                             com.example.data.model.DubbedAudioTrack(
                                 title = "English",
-                                url = "https://muse.ai/files/1555018634356445/1836210477491998/1sfxvepdjb3sfo8336bu7ae6/Episode01-English-Dubbed-faststart.m4a"
+                                url = "https://archive.org/download/english-audio-ep1/Episode01-English-Dubbed.m4a"
                             )
                         )
                     } else emptyList()
