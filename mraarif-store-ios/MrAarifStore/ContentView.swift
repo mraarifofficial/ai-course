@@ -166,6 +166,20 @@ struct ContentView: View {
     @State private var deepLinkDestination: DeepLinkDestination?
     @State private var deepLinkResolving = false
 
+    /// Android force-update parity: server par isUpdateForce ON aur
+    /// latest version current se bada ho to band na hone wala
+    /// update dialog. Admin ko lock nahi hota.
+    private var forceUpdateRequired: Bool {
+        let settings = repository.appSettings
+        let current = Bundle.main.infoDictionary?[
+            "CFBundleShortVersionString"] as? String ?? "1.0"
+        return !auth.isAdmin && settings.isUpdateForce
+            && !settings.latestVersionName.isEmpty
+            && !settings.updateDownloadUrl.isEmpty
+            && settings.latestVersionName.compare(
+                current, options: .numeric) == .orderedDescending
+    }
+
     var body: some View {
         Group {
             if auth.isAdmin {
@@ -173,6 +187,14 @@ struct ContentView: View {
             } else {
                 studentShell
             }
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { forceUpdateRequired },
+            set: { _ in }
+        )) {
+            StudentUpdateDialogView(isForceLocked: true)
+                .interactiveDismissDisabled(true)
+                .studentTheme()
         }
         .task {
             // Pehle dynamic admin list, phir saara data fresh

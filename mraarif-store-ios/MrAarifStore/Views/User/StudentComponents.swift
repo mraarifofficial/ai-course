@@ -83,8 +83,11 @@ enum StudentFormat {
     /// warna (YouTube/Vimeo/Drive) browser me khulega.
     static func isDirectVideo(_ string: String) -> Bool {
         let lower = string.lowercased()
+        // Catbox direct file bhi app player me (Android v7.9.10 parity),
+        // chahe URL me extension na dikhe.
         return lower.contains(".mp4") || lower.contains(".mov")
             || lower.contains(".m3u8") || lower.contains(".m4v")
+            || lower.contains("catbox.moe")
     }
 }
 
@@ -715,6 +718,164 @@ struct StudentPrimaryButton: View {
     }
 }
 
+
+// MARK: - Locked Rumble/Dailymotion stream (app controls only)
+//
+// Android v7.9.8-v7.9.11 parity (2026-12-27 ke saare player fix):
+// - Rumble embedJS Cloudflare block karta hai, isliye embed page
+//   HTML fetch karke usi me se stream nikalo: public video me
+//   hls-vod playlist, unlisted/naye video me HLS hota hi nahi —
+//   wahan "ua":{"mp4":{"360":{url},"720":{url}}} wali MP4 quality
+//   list milti hai. Default 720p, na ho to 480p, warna sabse upar
+//   wali; quality switch app controls se hota hai.
+// - Embed link ke query param (pub waghera) preserve rakho, warna
+//   unlisted video khulta nahi.
+// - Dailymotion metadata se HLS (qualities.auto).
+// - Stream na mile to embed page ko AVPlayer me mat daalo (purana
+//   bug: video play hi nahi hota tha) — caller error + retry
+//   dikhata hai, platform page/control kabhi nahi khulta.
+struct LockedStreamResult {
+    let qualities: [EpisodeVideoQuality]
+    let defaultIndex: Int
+}
+
+enum LockedStreamResolver {
+    static func isLockedPlatform(_ raw: String) -> Bool {
+        let u = raw.lowercased()
+        return u.contains("rumble.com") || u.contains("dailymotion.com")
+            || u.contains("dai.ly")
+    }
+
+    static func resolve(_ raw: String) async -> LockedStreamResult? {
+        let u = raw.lowercased()
+        if u.contains("rumble.com") {
+            return await resolveRumble(raw)
+        }
+        return await resolveDailymotion(raw)
+    }
+
+    private static func fetchText(_ urlString: String) async -> String? {
+        guard let url = URL(string: urlString) else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+                + "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+                + "Version/17.0 Mobile/15E148 Safari/604.1",
+            forHTTPHeaderField: "User-Agent")
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
+        guard let (data, _) = try? await URLSession.shared.data(
+            for: request) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func firstMatch(
+        _ pattern: String, in text: String
+    ) -> [String]? {
+        guard let regex = try? NSRegularExpression(
+            pattern: pattern, options: [.caseInsensitive]) else {
+            return nil
+        }
+        let range = NSRange(text.startIndex..., in: text)
+        guard let match = regex.firstMatch(in: text, range: range)
+        else { return nil }
+        return (0..<match.numberOfRanges).map { i in
+            guard let r = Range(match.range(at: i), in: text) else {
+                return ""
+            }
+            return String(text[r])
+        }
+    }
+
+    private static func resolveRumble(
+        _ raw: String
+    ) async -> LockedStreamResult? {
+        guard let groups = firstMatch(
+            #"rumble\.com/(?:embed/)?(?:[A-Za-z0-9]+\.)?([A-Za-z0-9]+)"#,
+            in: raw), groups.count > 1, !groups[1].isEmpty else {
+            return nil
+        }
+        var query = ""
+        if let qIndex = raw.firstIndex(of: "?") {
+            query = String(raw[qIndex...])
+                .components(separatedBy: "#").first ?? ""
+        }
+        let embedUrl = "https://rumble.com/embed/\(groups[1])/\(query)"
+        guard let txt = await fetchText(embedUrl) else { return nil }
+        // Escaped slashes seedhe karo (Android v7.9.10 wala fix).
+        let norm = txt.replacingOccurrences(of: "\\/", with: "/")
+        if let hls = firstMatch(
+            #"https://rumble\.com/hls-vod/[^"]+?playlist\.m3u8"#,
+            in: norm)?.first, let url = URL(string: hls) {
+            return LockedStreamResult(
+                qualities: [EpisodeVideoQuality(label: "Auto", url: url)],
+                defaultIndex: 0)
+        }
+        // Unlisted: MP4 quality list.
+        var seen = Set<String>()
+        var mp4s: [(height: Int, quality: EpisodeVideoQuality)] = []
+        if let regex = try? NSRegularExpression(
+            pattern: #""(\d{3,4})":\{"url":"(https:[^"]+?\.mp4)""#) {
+            let range = NSRange(norm.startIndex..., in: norm)
+            for match in regex.matches(in: norm, range: range) {
+                guard let qr = Range(match.range(at: 1), in: norm),
+                      let ur = Range(match.range(at: 2), in: norm)
+                else { continue }
+                let label = String(norm[qr])
+                guard !seen.contains(label),
+                      let url = URL(string: String(norm[ur])) else {
+                    continue
+                }
+                seen.insert(label)
+                mp4s.append((
+                    height: Int(label) ?? 0,
+                    quality: EpisodeVideoQuality(
+                        label: "\(label)p", url: url)))
+            }
+        }
+        if !mp4s.isEmpty {
+            mp4s.sort { $0.height > $1.height }
+            let qualities = mp4s.map(\.quality)
+            let defaultIndex = qualities.firstIndex {
+                $0.label == "720p"
+            } ?? qualities.firstIndex { $0.label == "480p" } ?? 0
+            return LockedStreamResult(
+                qualities: qualities, defaultIndex: defaultIndex)
+        }
+        if let single = firstMatch(
+            #"https:[^"]+?\.mp4"#, in: norm)?.first,
+           let url = URL(string: single) {
+            return LockedStreamResult(
+                qualities: [EpisodeVideoQuality(label: "Auto", url: url)],
+                defaultIndex: 0)
+        }
+        return nil
+    }
+
+    private static func resolveDailymotion(
+        _ raw: String
+    ) async -> LockedStreamResult? {
+        guard let groups = firstMatch(
+            #"(?:dailymotion\.com/(?:embed/)?video/|dai\.ly/)([A-Za-z0-9]+)"#,
+            in: raw), groups.count > 1, !groups[1].isEmpty,
+              let txt = await fetchText(
+                "https://www.dailymotion.com/player/metadata/video/"
+                    + groups[1]),
+              let data = txt.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any],
+              let qualities = obj["qualities"] as? [String: Any],
+              let auto = qualities["auto"] as? [[String: Any]],
+              let urlString = auto.first?["url"] as? String,
+              let url = URL(string: urlString) else {
+            return nil
+        }
+        return LockedStreamResult(
+            qualities: [EpisodeVideoQuality(label: "Auto", url: url)],
+            defaultIndex: 0)
+    }
+}
+
 // MARK: - Video player sheet (direct mp4/hls AVPlayer, warna browser)
 
 struct StudentVideoPlayerView: View {
@@ -726,13 +887,17 @@ struct StudentVideoPlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var player: AVPlayer?
+    @State private var qualities: [EpisodeVideoQuality] = []
+    @State private var defaultQualityIndex = 0
+    @State private var loadFailed = false
+    @State private var retryCount = 0
     @StateObject private var embedController =
         FeaturedWebPlayerController()
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 16) {
-                if StudentFormat.isDirectVideo(videoUrl),
+                if StudentFormat.isDirectVideo(videoUrl) || LockedStreamResolver.isLockedPlatform(videoUrl),
                    let url = StudentFormat.url(videoUrl) {
                     Group {
                         if let player {
@@ -742,7 +907,30 @@ struct StudentVideoPlayerView: View {
                             // player jaisa).
                             EpisodeVideoPlayerView(
                                 player: player,
-                                protectContent: protectContent)
+                                protectContent: protectContent,
+                                qualities: qualities,
+                                defaultQualityIndex: defaultQualityIndex)
+                        } else if loadFailed {
+                            // Stream nahi mila: platform page/control
+                            // kabhi mat kholo, error + retry do.
+                            Color.black.overlay(
+                                VStack(spacing: 10) {
+                                    Text("Video load nahi hua")
+                                        .font(.system(size: 14,
+                                                      weight: .bold))
+                                        .foregroundStyle(.white)
+                                    Button("Dobara try karo") {
+                                        loadFailed = false
+                                        retryCount += 1
+                                    }
+                                    .font(.system(size: 13,
+                                                  weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 8)
+                                    .background(Color.white.opacity(0.2))
+                                    .clipShape(Capsule())
+                                })
                         } else {
                             Color.black
                                 .overlay(ProgressView().tint(.white))
@@ -750,10 +938,27 @@ struct StudentVideoPlayerView: View {
                     }
                     .frame(height: 240)
                     .background(Color.black)
-                    .onAppear {
+                    .task(id: retryCount) {
                         AudioSessionManager.activatePlayback()
                         if player == nil {
-                            let newPlayer = AVPlayer(url: url)
+                            // Rumble/Dailymotion: platform control/icon/
+                            // browse bilkul nahi — sirf stream nikalkar
+                            // app ke AVPlayer controls (play/pause/±10s/
+                            // seek/duration/quality/fullscreen).
+                            var playUrl = url
+                            if LockedStreamResolver.isLockedPlatform(
+                                videoUrl) {
+                                guard let stream = await LockedStreamResolver
+                                    .resolve(videoUrl) else {
+                                    loadFailed = true
+                                    return
+                                }
+                                qualities = stream.qualities
+                                defaultQualityIndex = stream.defaultIndex
+                                playUrl = stream.qualities[
+                                    stream.defaultIndex].url
+                            }
+                            let newPlayer = AVPlayer(url: playUrl)
                             newPlayer.isMuted = false
                             newPlayer.volume = 1.0
                             player = newPlayer

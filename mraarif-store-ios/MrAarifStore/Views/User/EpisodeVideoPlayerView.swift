@@ -251,6 +251,14 @@ final class EpisodePlayerLayerView: UIView {
     }
 }
 
+/// App-control quality option (Rumble unlisted MP4 list waghera).
+/// Platform ka apna quality menu kabhi nahi khulta.
+struct EpisodeVideoQuality: Identifiable {
+    let label: String
+    let url: URL
+    var id: String { label + url.absoluteString }
+}
+
 /// Ek episode playback ka session: player, PiP controller, capture
 /// protection aur controls ki state. SwiftUI view (@StateObject) isey
 /// rakhta hai; PiP chalne par EpisodePiPManager isey retain kar leta
@@ -266,6 +274,9 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
     /// jaane par video pause ho jayega. Episode me default ON hai.
     let allowsPiP: Bool
     let layerView: EpisodePlayerLayerView
+    /// Quality list (ek se zyada ho tabhi menu dikhta hai).
+    let qualities: [EpisodeVideoQuality]
+    @Published private(set) var selectedQualityIndex: Int
     private(set) var pipController: AVPictureInPictureController?
 
     @Published private(set) var isPlaying = false
@@ -313,10 +324,15 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
         player.timeControlStatus != .paused
     }
 
-    init(player: AVPlayer, protectContent: Bool, allowsPiP: Bool = true) {
+    init(player: AVPlayer, protectContent: Bool, allowsPiP: Bool = true,
+         qualities: [EpisodeVideoQuality] = [],
+         defaultQualityIndex: Int = 0) {
         self.player = player
         self.protectContent = protectContent
         self.allowsPiP = allowsPiP
+        self.qualities = qualities
+        self.selectedQualityIndex = qualities.indices.contains(
+            defaultQualityIndex) ? defaultQualityIndex : 0
         self.layerView = EpisodePlayerLayerView(player: player)
         super.init()
 
@@ -380,12 +396,17 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
                 self?.refreshSecureMode()
             })
         }
+        // object nil: quality switch par item replace hota hai,
+        // naya item bhi end par hasEnded set kare.
         notificationTokens.append(center.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification,
-            object: player.currentItem, queue: .main
-        ) { [weak self] _ in
-            self?.hasEnded = true
-            self?.updatePlaybackState()
+            object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let self,
+                  (notification.object as? AVPlayerItem)
+                    === self.player.currentItem else { return }
+            self.hasEnded = true
+            self.updatePlaybackState()
         })
 
         updatePlaybackState()
@@ -464,6 +485,36 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
         let now = player.currentTime().seconds
         seek(to: (now.isFinite ? now : currentTime) + delta)
         return true
+    }
+
+    /// Quality switch: position + play state preserve karke naya
+    /// item lagao. Platform page/control isme kabhi nahi aata.
+    func switchQuality(to index: Int) {
+        guard qualities.indices.contains(index),
+              index != selectedQualityIndex else { return }
+        let wasPlaying = wantsToPlay
+        let savedRate = player.rate > 0 ? player.rate : 1
+        let position = player.currentTime()
+        selectedQualityIndex = index
+        hasEnded = false
+        let item = AVPlayerItem(url: qualities[index].url)
+        player.replaceCurrentItem(with: item)
+        if position.seconds.isFinite, position.seconds > 0 {
+            player.seek(
+                to: position,
+                toleranceBefore: CMTime(seconds: 0.5,
+                                        preferredTimescale: 600),
+                toleranceAfter: CMTime(seconds: 0.5,
+                                       preferredTimescale: 600)
+            ) { [weak self] _ in
+                guard let self, wasPlaying else { return }
+                self.player.rate = savedRate
+                self.refreshSecureMode()
+            }
+        } else if wasPlaying {
+            player.rate = savedRate
+        }
+        refreshSecureMode()
     }
 
     // MARK: - Long-press 2x
@@ -900,11 +951,15 @@ struct EpisodeVideoPlayerView: View {
     /// Featured video ke liye false: PiP button/auto-PiP band,
     /// baaki controls episode jaise hi.
     var allowsPiP: Bool = true
+    var qualities: [EpisodeVideoQuality] = []
+    var defaultQualityIndex: Int = 0
 
     var body: some View {
         EpisodePlayerContentView(player: player,
                                  protectContent: protectContent,
-                                 allowsPiP: allowsPiP)
+                                 allowsPiP: allowsPiP,
+                                 qualities: qualities,
+                                 defaultQualityIndex: defaultQualityIndex)
             .id(ObjectIdentifier(player))
     }
 }
@@ -927,10 +982,13 @@ private struct EpisodePlayerContentView: View {
     /// Timestamp isliye ki tap fire hi na ho to agla asli tap na mare.
     @State private var suppressTapUntil = Date.distantPast
 
-    init(player: AVPlayer, protectContent: Bool, allowsPiP: Bool) {
+    init(player: AVPlayer, protectContent: Bool, allowsPiP: Bool,
+         qualities: [EpisodeVideoQuality] = [],
+         defaultQualityIndex: Int = 0) {
         _session = StateObject(wrappedValue: EpisodePlayerSession(
             player: player, protectContent: protectContent,
-            allowsPiP: allowsPiP))
+            allowsPiP: allowsPiP, qualities: qualities,
+            defaultQualityIndex: defaultQualityIndex))
     }
 
     var body: some View {
@@ -1184,6 +1242,34 @@ private struct EpisodePlayerContentView: View {
         VStack {
             HStack(spacing: 8) {
                 Spacer()
+                if session.qualities.count > 1 {
+                    Menu {
+                        ForEach(Array(session.qualities.enumerated()),
+                                id: \.element.id) { index, quality in
+                            Button {
+                                session.switchQuality(to: index)
+                                scheduleHideControls()
+                            } label: {
+                                if index == session.selectedQualityIndex {
+                                    Label(quality.label,
+                                          systemImage: "checkmark")
+                                } else {
+                                    Text(quality.label)
+                                }
+                            }
+                        }
+                    } label: {
+                        Text(session.qualities[
+                            session.selectedQualityIndex].label)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .frame(height: 38)
+                            .background(Color.black.opacity(0.35))
+                            .clipShape(Capsule())
+                    }
+                    .accessibilityLabel("Video quality")
+                }
                 // Native VideoPlayer hatne se AirPlay na jaye.
                 EpisodeRoutePicker()
                     .frame(width: 38, height: 38)
@@ -1499,8 +1585,47 @@ final class EpisodeFullscreenPlayerViewController: UIViewController,
         // Featured (allowsPiP=false) fullscreen me PiP button hi
         // nahi dikhega, baaki controls same rahenge.
         pipButton.isHidden = !session.allowsPiP
+        // Quality menu (sirf ek se zyada quality ho tab).
+        let qualityButton = UIButton(type: .system)
+        qualityButton.tintColor = .white
+        qualityButton.backgroundColor = UIColor.black
+            .withAlphaComponent(0.35)
+        qualityButton.layer.cornerRadius = 19
+        qualityButton.titleLabel?.font = .boldSystemFont(ofSize: 12)
+        qualityButton.contentEdgeInsets = UIEdgeInsets(
+            top: 0, left: 12, bottom: 0, right: 12)
+        qualityButton.accessibilityLabel = "Video quality"
+        qualityButton.showsMenuAsPrimaryAction = true
+        qualityButton.isHidden = session.qualities.count <= 1
+        qualityButton.heightAnchor.constraint(
+            equalToConstant: 38).isActive = true
+        let updateQualityButton = { [weak qualityButton] in
+            guard let qualityButton else { return }
+            qualityButton.setTitle(
+                session.qualities.indices.contains(
+                    session.selectedQualityIndex)
+                    ? session.qualities[session.selectedQualityIndex].label
+                    : "",
+                for: .normal)
+            qualityButton.menu = UIMenu(children:
+                session.qualities.enumerated().map { index, quality in
+                    UIAction(
+                        title: quality.label,
+                        state: index == session.selectedQualityIndex
+                            ? .on : .off
+                    ) { [weak session] _ in
+                        session?.switchQuality(to: index)
+                    }
+                })
+        }
+        updateQualityButton()
+        session.$selectedQualityIndex
+            .receive(on: DispatchQueue.main)
+            .sink { _ in updateQualityButton() }
+            .store(in: &cancellables)
         let topBar = UIStackView(arrangedSubviews: [closeButton, UIView(),
-                                                    pipButton])
+                                                    qualityButton, pipButton])
+        topBar.spacing = 8
         topBar.axis = .horizontal
         topBar.alignment = .center
         topBar.translatesAutoresizingMaskIntoConstraints = false

@@ -1198,6 +1198,9 @@ struct StudentSupportChannelsView: View {
 // MARK: - Update dialog (audit §8.16)
 
 struct StudentUpdateDialogView: View {
+    /// Force update par Later button nahi dikhega, dialog band
+    /// nahi hoga (Android Required App Update jaisa).
+    var isForceLocked: Bool = false
     @EnvironmentObject private var repository: StoreRepository
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -1292,9 +1295,11 @@ struct StudentUpdateDialogView: View {
                 }
                 .buttonStyle(.plain)
             }
-            Button(updateAvailable ? "Later" : "Got It") { dismiss() }
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(AppTheme.textSecondary)
+            if !isForceLocked {
+                Button(updateAvailable ? "Later" : "Got It") { dismiss() }
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(AppTheme.textSecondary)
+            }
             Spacer(minLength: 0)
         }
         .padding(20)
