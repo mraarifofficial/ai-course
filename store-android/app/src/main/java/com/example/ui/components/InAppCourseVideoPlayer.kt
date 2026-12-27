@@ -2781,91 +2781,187 @@ fun buildUniversalPlayerHtml(
        ========================================================== */
     var dubbedAudioEl = null;
     var dubbedAudioUrl = "";
+    var dubbedReady = false;    // dubbed audio asal me baj raha hai
+    var dubbedFailed = false;   // load fail: Hindi awaaz hi chalegi
+    var dubbedTriedBlob = false;
+    var dubbedWatchdog = null;
+    var dubbedBlobUrl = "";
 
     function dubbedVideoEl() {
       return (typeof currentVideoEl !== 'undefined' && currentVideoEl)
         ? currentVideoEl : document.querySelector('video');
     }
 
+    function showDubbedToast(msg) {
+      try {
+        var t = document.getElementById("dubbedToast");
+        if (!t) {
+          t = document.createElement("div");
+          t.id = "dubbedToast";
+          t.style.cssText = "position:fixed;left:50%;bottom:84px;transform:translateX(-50%);background:rgba(0,0,0,0.85);color:#fff;padding:8px 14px;border-radius:20px;font-size:13px;z-index:99999;pointer-events:none;max-width:90%;text-align:center;";
+          document.body.appendChild(t);
+        }
+        t.textContent = msg;
+        t.style.display = "block";
+        if (t._hideTimer) clearTimeout(t._hideTimer);
+        t._hideTimer = setTimeout(function() { t.style.display = "none"; }, 4000);
+      } catch(e){}
+    }
+
+    // Dubbed audio fail ho jaye to Hindi awaaz turant wapas on —
+    // video kabhi silent nahi rahega.
+    function failDubbedAudio() {
+      if (dubbedFailed) return;
+      dubbedFailed = true;
+      dubbedReady = false;
+      if (dubbedWatchdog) { clearTimeout(dubbedWatchdog); dubbedWatchdog = null; }
+      if (dubbedAudioEl) { try { dubbedAudioEl.pause(); } catch(e){} }
+      var v = dubbedVideoEl();
+      if (v) v.muted = false;
+      showDubbedToast("Dubbed audio load nahi hua, Hindi awaaz chal rahi hai");
+    }
+
+    // Kuch hosts audio ko application/octet-stream bhej dete hain jisse
+    // direct audio element reject kar deta hai. Tab fetch karke sahi
+    // audio type ke blob se chalao. Fetch CORS se fail ho to Hindi fallback.
+    function tryDubbedBlobFallback(wantUrl) {
+      if (dubbedTriedBlob) { failDubbedAudio(); return; }
+      dubbedTriedBlob = true;
+      var mime = /\.mp3(\?|$)/i.test(wantUrl) ? "audio/mpeg" : "audio/mp4";
+      fetch(wantUrl).then(function(r) {
+        if (!r.ok) throw new Error("http " + r.status);
+        return r.blob();
+      }).then(function(b) {
+        if (dubbedAudioUrl !== wantUrl || dubbedFailed) return;
+        if (dubbedBlobUrl) { try { URL.revokeObjectURL(dubbedBlobUrl); } catch(e){} }
+        dubbedBlobUrl = URL.createObjectURL(new Blob([b], { type: mime }));
+        dubbedAudioEl.src = dubbedBlobUrl;
+        dubbedAudioEl.load();
+        armDubbedWatchdog(wantUrl);
+        syncDubbedAudio(true);
+      }).catch(function() {
+        if (dubbedAudioUrl !== wantUrl) return;
+        failDubbedAudio();
+      });
+    }
+
+    function armDubbedWatchdog(wantUrl) {
+      if (dubbedWatchdog) clearTimeout(dubbedWatchdog);
+      dubbedWatchdog = setTimeout(function() {
+        if (dubbedAudioUrl !== wantUrl || dubbedFailed) return;
+        if (!dubbedAudioEl || dubbedAudioEl.readyState < 2) {
+          // 10 sec me audio ready nahi hua: blob try karo, warna Hindi
+          tryDubbedBlobFallback(wantUrl);
+        }
+      }, 10000);
+    }
+
     function syncDubbedAudio(forceSeek) {
-      if (!dubbedAudioEl || !dubbedAudioUrl) return;
+      if (!dubbedAudioEl || !dubbedAudioUrl || dubbedFailed) return;
       var v = dubbedVideoEl();
       if (!v) return;
       try {
         dubbedAudioEl.playbackRate = v.playbackRate || 1;
         var drift = Math.abs((dubbedAudioEl.currentTime || 0) - (v.currentTime || 0));
         if (forceSeek || drift > 0.35) {
-          dubbedAudioEl.currentTime = v.currentTime || 0;
+          if (dubbedAudioEl.readyState >= 1) dubbedAudioEl.currentTime = v.currentTime || 0;
         }
         if (v.paused || v.ended) {
           if (!dubbedAudioEl.paused) dubbedAudioEl.pause();
+        } else if (dubbedAudioEl.readyState >= 2) {
+          if (dubbedAudioEl.paused) {
+            var pr = dubbedAudioEl.play();
+            if (pr && pr.catch) pr.catch(function(){});
+          }
         } else {
-          if (dubbedAudioEl.paused) dubbedAudioEl.play().catch(function(){});
+          // Dubbed abhi load ho raha hai: tab tak Hindi awaaz on rakho,
+          // silent bilkul nahi. Dubbed bajte hi 'playing' par mute hoga.
+          v.muted = false;
         }
       } catch(e){}
     }
 
-    window.isDubbedAudioActive = function() { return !!dubbedAudioUrl; };
+    // Sirf tab active jab dubbed asal me ready/baj raha ho, taaki
+    // PiP resume fail hue audio par video ko dobara mute na kare.
+    window.isDubbedAudioActive = function() { return !!dubbedAudioUrl && dubbedReady && !dubbedFailed; };
     window.syncDubbedAudio = syncDubbedAudio;
 
     window.setDubbedAudio = function(url) {
-      dubbedAudioUrl = url || "";
+      var wantUrl = url || "";
       var v = dubbedVideoEl();
-      if (!dubbedAudioUrl) {
-        // Original audio wapas
-        if (dubbedAudioEl) { try { dubbedAudioEl.pause(); } catch(e){} }
+      if (!wantUrl) {
+        // Hindi (original) audio wapas
+        dubbedAudioUrl = "";
+        dubbedReady = false;
+        dubbedFailed = false;
+        if (dubbedWatchdog) { clearTimeout(dubbedWatchdog); dubbedWatchdog = null; }
+        if (dubbedAudioEl) {
+          try { dubbedAudioEl.pause(); } catch(e){}
+          dubbedAudioEl.dataset.dubbedSrc = "";
+        }
         if (v) v.muted = false;
         return;
       }
+      if (dubbedAudioUrl === wantUrl && !dubbedFailed && dubbedAudioEl) {
+        syncDubbedAudio(true);
+        return;
+      }
+      dubbedAudioUrl = wantUrl;
+      dubbedReady = false;
+      dubbedFailed = false;
+      dubbedTriedBlob = false;
       if (!dubbedAudioEl) {
         dubbedAudioEl = new Audio();
         dubbedAudioEl.preload = "auto";
         dubbedAudioEl.muted = false;
         dubbedAudioEl.volume = 1;
-        // Audio load fail ho to video ki Hindi awaaz wapas on kar do,
-        // taaki bilkul silent na rahe.
         dubbedAudioEl.addEventListener('error', function() {
-          var vv = dubbedVideoEl();
-          if (vv && dubbedAudioUrl) vv.muted = false;
+          if (!dubbedAudioUrl || dubbedFailed) return;
+          // Direct link fail (galat MIME/CORS/403): blob try, warna Hindi
+          tryDubbedBlobFallback(dubbedAudioUrl);
         });
         dubbedAudioEl.addEventListener('canplay', function() { syncDubbedAudio(true); });
         dubbedAudioEl.addEventListener('loadedmetadata', function() { syncDubbedAudio(true); });
+        dubbedAudioEl.addEventListener('playing', function() {
+          // Dubbed asal me bajne laga, abhi video mute karo
+          dubbedReady = true;
+          dubbedFailed = false;
+          if (dubbedWatchdog) { clearTimeout(dubbedWatchdog); dubbedWatchdog = null; }
+          var vv = dubbedVideoEl();
+          if (vv && dubbedAudioUrl) vv.muted = true;
+          syncDubbedAudio(false);
+        });
+        dubbedAudioEl.addEventListener('waiting', function() {
+          // Buffering ke dauran Hindi awaaz on, silent nahi
+          var vv = dubbedVideoEl();
+          if (vv) vv.muted = false;
+        });
+        dubbedAudioEl.addEventListener('ended', function() {
+          var vv = dubbedVideoEl();
+          if (vv) vv.muted = false;
+        });
       }
       dubbedAudioEl.muted = false;
       dubbedAudioEl.volume = 1;
-      if (v) v.muted = true;
-      // Kuch hosts audio file ko application/octet-stream bhej dete hain,
-      // jisse WebView audio element use reject kar deta hai aur awaaz
-      // bilkul nahi aati. Isliye pehle fetch karke sahi audio type ke
-      // blob se chalao; fetch fail ho to direct link try karo.
-      var wantUrl = dubbedAudioUrl;
-      if (dubbedAudioEl.dataset.dubbedSrc === wantUrl) {
-        syncDubbedAudio(true);
-        return;
-      }
       dubbedAudioEl.dataset.dubbedSrc = wantUrl;
-      var mime = /\.mp3(\?|$)/i.test(wantUrl) ? "audio/mpeg" : "audio/mp4";
-      fetch(wantUrl).then(function(r) {
-        if (!r.ok) throw new Error("http " + r.status);
-        return r.blob();
-      }).then(function(b) {
-        if (dubbedAudioUrl !== wantUrl) return;
-        var blobUrl = URL.createObjectURL(new Blob([b], { type: mime }));
-        dubbedAudioEl.src = blobUrl;
-        dubbedAudioEl.load();
-        syncDubbedAudio(true);
-      }).catch(function() {
-        if (dubbedAudioUrl !== wantUrl) return;
-        dubbedAudioEl.src = wantUrl;
-        dubbedAudioEl.load();
-        syncDubbedAudio(true);
-      });
+      // Pehle direct link chalao (Archive jaise host sahi MIME + streaming
+      // dete hain, turant bajta hai). Video abhi mute NAHI karna —
+      // dubbed 'playing' hone par hi mute hoga.
+      if (v) v.muted = false;
+      dubbedAudioEl.src = wantUrl;
+      dubbedAudioEl.load();
+      armDubbedWatchdog(wantUrl);
+      syncDubbedAudio(true);
     };
 
     function stopDubbedAudio() {
       dubbedAudioUrl = "";
+      dubbedReady = false;
+      dubbedFailed = false;
+      if (dubbedWatchdog) { clearTimeout(dubbedWatchdog); dubbedWatchdog = null; }
       if (dubbedAudioEl) {
         try { dubbedAudioEl.pause(); dubbedAudioEl.removeAttribute("src"); dubbedAudioEl.load(); } catch(e){}
+        dubbedAudioEl.dataset.dubbedSrc = "";
       }
       var v = dubbedVideoEl();
       if (v) v.muted = false;
@@ -2906,8 +3002,10 @@ fun buildUniversalPlayerHtml(
         video.addEventListener('seeked', function() { syncDubbedAudio(true); });
         video.addEventListener('ratechange', function() { syncDubbedAudio(false); });
       }
-      // Naya video element aaya aur dubbed pehle se select hai to mute rakho
-      if (dubbedAudioUrl) video.muted = true;
+      // Naya video element: dubbed asal me baj raha ho tabhi mute rakho,
+      // load/fail ki halat me Hindi awaaz on (silent kabhi nahi)
+      if (dubbedAudioUrl && dubbedReady && !dubbedFailed) video.muted = true;
+      else if (dubbedAudioUrl) video.muted = false;
     }
 
     /* ==========================================================
