@@ -1599,7 +1599,7 @@ final class EpisodeFullscreenPlayerViewController: UIViewController,
         qualityButton.isHidden = session.qualities.count <= 1
         qualityButton.heightAnchor.constraint(
             equalToConstant: 38).isActive = true
-        let updateQualityButton = { [weak qualityButton] in
+        let updateQualityButton = { [weak qualityButton, session] in
             guard let qualityButton else { return }
             qualityButton.setTitle(
                 session.qualities.indices.contains(
