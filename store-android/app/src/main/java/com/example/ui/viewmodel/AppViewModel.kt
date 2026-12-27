@@ -79,6 +79,11 @@ data class FloatingPlayerState(
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
+    // Audio Dubbed selection episode-wise yaad rakho, taaki back/PiP se
+    // wapas aane par wahi track chale, Hindi par reset na ho.
+    // Key = courseId + episodeId, value = -1 (Hindi) ya track index.
+    val dubbedAudioIndexByEpisode = mutableMapOf<String, Int>()
+
     val localStore = com.example.data.local.LocalStore(application)
     val authManager = FirebaseAuthManager(application)
     val dbManager = FirebaseDbManager(application, authManager)

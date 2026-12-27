@@ -473,6 +473,10 @@ fun InAppCourseVideoPlayer(
     // Admin ke diye hue dubbed audio tracks (title + audio link).
     // Khali ho to settings menu me "Audio Dubbed" option nahi dikhta.
     dubbedTracks: List<com.example.data.model.DubbedAudioTrack> = emptyList(),
+    // PiP/back se wapas aane par wahi dubbed track bana rahe, isliye
+    // selection bahar (ViewModel) me save hota hai aur yaha initial milta hai.
+    initialDubbedIndex: Int = -1,
+    onDubbedIndexChanged: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -512,8 +516,8 @@ fun InAppCourseVideoPlayer(
     var showQualitySheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showDubbedSheet by remember { mutableStateOf(false) }
-    // -1 = Original audio, 0.. = dubbedTracks[index]
-    var selectedDubbedIndex by remember { mutableIntStateOf(-1) }
+    // -1 = Hindi (original) audio, 0.. = dubbedTracks[index]
+    var selectedDubbedIndex by remember { mutableIntStateOf(initialDubbedIndex) }
 
     // Progress Bar and Scrubber states
     var currentPositionSec by remember { mutableFloatStateOf(initialPositionSec.toFloat()) }
@@ -723,6 +727,7 @@ fun InAppCourseVideoPlayer(
     // video ke saath sync chalega (JS side window.setDubbedAudio)
     fun selectDubbedAudio(index: Int) {
         selectedDubbedIndex = index
+        onDubbedIndexChanged?.invoke(index)
         val url = if (index >= 0) dubbedTracks.getOrNull(index)?.url.orEmpty() else ""
         val escaped = url.replace("\\", "\\\\").replace("'", "\\'")
         try {
@@ -733,16 +738,41 @@ fun InAppCourseVideoPlayer(
         } catch (_: Exception) {}
     }
 
-    // Episode badle to audio wapas Original par
+    // Episode badle to audio wapas Hindi par. Lekin PiP/back se wapas
+    // aane par (pehli composition) selection reset NAHI hoga — wahi
+    // dubbed track chalega jo select kiya tha.
+    var lastDubbedCleanUrl by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(cleanUrl) {
-        if (selectedDubbedIndex != -1) {
-            selectedDubbedIndex = -1
-            try {
-                webView.evaluateJavascript(
-                    "if (typeof window.setDubbedAudio === 'function') window.setDubbedAudio('');",
-                    null
-                )
-            } catch (_: Exception) {}
+        val prev = lastDubbedCleanUrl
+        lastDubbedCleanUrl = cleanUrl
+        if (prev != null && prev != cleanUrl) {
+            // Asli episode change
+            if (selectedDubbedIndex != -1) {
+                selectedDubbedIndex = -1
+                onDubbedIndexChanged?.invoke(-1)
+                try {
+                    webView.evaluateJavascript(
+                        "if (typeof window.setDubbedAudio === 'function') window.setDubbedAudio('');",
+                        null
+                    )
+                } catch (_: Exception) {}
+            }
+        } else if (selectedDubbedIndex >= 0) {
+            // PiP se restore / pehli baar: select kiya hua dubbed track
+            // JS side par dobara lagao (WebView naya ho ya purana).
+            val url = dubbedTracks.getOrNull(selectedDubbedIndex)?.url.orEmpty()
+            if (url.isNotEmpty()) {
+                val escaped = url.replace("\\", "\\\\").replace("'", "\\'")
+                for (delayMs in listOf(400L, 1200L, 2500L)) {
+                    kotlinx.coroutines.delay(delayMs)
+                    try {
+                        webView.evaluateJavascript(
+                            "if (typeof window.setDubbedAudio === 'function') window.setDubbedAudio('$escaped');",
+                            null
+                        )
+                    } catch (_: Exception) {}
+                }
+            }
         }
     }
 
@@ -1838,7 +1868,7 @@ fun InAppCourseVideoPlayer(
                                             } else if (showDubbedSheet) {
                                                 Text("Audio Dubbed", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                                 Spacer(modifier = Modifier.height(12.dp))
-                                                val dubbedOptions = listOf("Original" to -1) + dubbedTracks.mapIndexed { idx, t -> t.title to idx }
+                                                val dubbedOptions = listOf("Hindi" to -1) + dubbedTracks.mapIndexed { idx, t -> t.title to idx }
                                                 dubbedOptions.forEach { (label, idx) ->
                                                     val isSelected = selectedDubbedIndex == idx
                                                     Row(
@@ -1898,7 +1928,7 @@ fun InAppCourseVideoPlayer(
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
                                                         Text("Audio Dubbed", color = Color.White, fontSize = 14.sp)
-                                                        Text(if (selectedDubbedIndex < 0) "Original" else dubbedTracks.getOrNull(selectedDubbedIndex)?.title.orEmpty(), color = Color(0xFF94A3B8), fontSize = 13.sp)
+                                                        Text(if (selectedDubbedIndex < 0) "Hindi" else dubbedTracks.getOrNull(selectedDubbedIndex)?.title.orEmpty(), color = Color(0xFF94A3B8), fontSize = 13.sp)
                                                     }
                                                 }
                                             }
@@ -2054,7 +2084,7 @@ fun InAppCourseVideoPlayer(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = if (selectedDubbedIndex < 0) "Original" else dubbedTracks.getOrNull(selectedDubbedIndex)?.title.orEmpty(),
+                            text = if (selectedDubbedIndex < 0) "Hindi" else dubbedTracks.getOrNull(selectedDubbedIndex)?.title.orEmpty(),
                             fontSize = 13.sp,
                             color = AppColors.textSecondary
                         )
@@ -2244,14 +2274,14 @@ fun InAppCourseVideoPlayer(
                     .padding(horizontal = 24.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = "Audio Dubbed  •  ${if (selectedDubbedIndex < 0) "Original" else dubbedTracks.getOrNull(selectedDubbedIndex)?.title.orEmpty()}",
+                    text = "Audio Dubbed  •  ${if (selectedDubbedIndex < 0) "Hindi" else dubbedTracks.getOrNull(selectedDubbedIndex)?.title.orEmpty()}",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     color = AppColors.textPrimary
                 )
                 Spacer(modifier = Modifier.height(14.dp))
 
-                val dubbedOptions = listOf("Original" to -1) + dubbedTracks.mapIndexed { idx, t -> t.title to idx }
+                val dubbedOptions = listOf("Hindi" to -1) + dubbedTracks.mapIndexed { idx, t -> t.title to idx }
                 dubbedOptions.forEach { (label, idx) ->
                     val isSel = selectedDubbedIndex == idx
                     Row(
@@ -2775,6 +2805,9 @@ fun buildUniversalPlayerHtml(
       } catch(e){}
     }
 
+    window.isDubbedAudioActive = function() { return !!dubbedAudioUrl; };
+    window.syncDubbedAudio = syncDubbedAudio;
+
     window.setDubbedAudio = function(url) {
       dubbedAudioUrl = url || "";
       var v = dubbedVideoEl();
@@ -2787,13 +2820,46 @@ fun buildUniversalPlayerHtml(
       if (!dubbedAudioEl) {
         dubbedAudioEl = new Audio();
         dubbedAudioEl.preload = "auto";
+        dubbedAudioEl.muted = false;
+        dubbedAudioEl.volume = 1;
+        // Audio load fail ho to video ki Hindi awaaz wapas on kar do,
+        // taaki bilkul silent na rahe.
+        dubbedAudioEl.addEventListener('error', function() {
+          var vv = dubbedVideoEl();
+          if (vv && dubbedAudioUrl) vv.muted = false;
+        });
+        dubbedAudioEl.addEventListener('canplay', function() { syncDubbedAudio(true); });
+        dubbedAudioEl.addEventListener('loadedmetadata', function() { syncDubbedAudio(true); });
       }
-      if (dubbedAudioEl.src !== dubbedAudioUrl) {
-        dubbedAudioEl.src = dubbedAudioUrl;
-        dubbedAudioEl.load();
-      }
+      dubbedAudioEl.muted = false;
+      dubbedAudioEl.volume = 1;
       if (v) v.muted = true;
-      syncDubbedAudio(true);
+      // Kuch hosts audio file ko application/octet-stream bhej dete hain,
+      // jisse WebView audio element use reject kar deta hai aur awaaz
+      // bilkul nahi aati. Isliye pehle fetch karke sahi audio type ke
+      // blob se chalao; fetch fail ho to direct link try karo.
+      var wantUrl = dubbedAudioUrl;
+      if (dubbedAudioEl.dataset.dubbedSrc === wantUrl) {
+        syncDubbedAudio(true);
+        return;
+      }
+      dubbedAudioEl.dataset.dubbedSrc = wantUrl;
+      var mime = /\.mp3(\?|$)/i.test(wantUrl) ? "audio/mpeg" : "audio/mp4";
+      fetch(wantUrl).then(function(r) {
+        if (!r.ok) throw new Error("http " + r.status);
+        return r.blob();
+      }).then(function(b) {
+        if (dubbedAudioUrl !== wantUrl) return;
+        var blobUrl = URL.createObjectURL(new Blob([b], { type: mime }));
+        dubbedAudioEl.src = blobUrl;
+        dubbedAudioEl.load();
+        syncDubbedAudio(true);
+      }).catch(function() {
+        if (dubbedAudioUrl !== wantUrl) return;
+        dubbedAudioEl.src = wantUrl;
+        dubbedAudioEl.load();
+        syncDubbedAudio(true);
+      });
     };
 
     function stopDubbedAudio() {

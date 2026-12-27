@@ -7919,7 +7919,7 @@ private fun CourseDetailContent(
                         listOf(
                             com.example.data.model.DubbedAudioTrack(
                                 title = "English",
-                                url = "https://muse.ai/files/1555018634356445/1965393131287965/nkyn5s5aasj5lh5tgkg4f8xa/Episode01-English-Dubbed.m4a"
+                                url = "https://muse.ai/files/1555018634356445/1836210477491998/1sfxvepdjb3sfo8336bu7ae6/Episode01-English-Dubbed-faststart.m4a"
                             )
                         )
                     } else emptyList()
@@ -7960,6 +7960,10 @@ private fun CourseDetailContent(
                     },
                     episodeIndexText = if (displayEpisodes.isNotEmpty()) "Ep. ${(currentEpisodeIndex + 1).coerceAtLeast(1)} / ${displayEpisodes.size}" else "",
                     dubbedTracks = episodeDubbedTracks,
+                    initialDubbedIndex = viewModel.dubbedAudioIndexByEpisode["${course.id}_${activeEpisode?.id}"] ?: -1,
+                    onDubbedIndexChanged = { idx ->
+                        viewModel.dubbedAudioIndexByEpisode["${course.id}_${activeEpisode?.id}"] = idx
+                    },
                     initialPositionSec = initialPos,
                     onPlaybackPositionUpdate = { pos ->
                         currentPlaybackPositionSec = pos
@@ -8817,7 +8821,7 @@ fun FloatingMiniVideoPlayer(
                 wv.resumeTimers()
                 wv.onResume()
                 wv.evaluateJavascript(
-                    "(function() { if (typeof window.playVideo === 'function') window.playVideo(); var v = document.querySelector('video'); if (v) { v.muted = false; var p = v.play(); if (p !== undefined) p.catch(function(){ v.muted = true; v.play().then(function(){ v.muted = false; }).catch(function(){}); }); } })();",
+                    "(function() { if (typeof window.playVideo === 'function') window.playVideo(); var v = document.querySelector('video'); var dubbed = (typeof window.isDubbedAudioActive === 'function' && window.isDubbedAudioActive()); if (v) { v.muted = dubbed; var p = v.play(); if (p !== undefined) p.catch(function(){ v.muted = true; v.play().then(function(){ v.muted = dubbed; }).catch(function(){}); }); } if (dubbed && typeof window.syncDubbedAudio === 'function') window.syncDubbedAudio(true); })();",
                     null
                 )
             } catch (_: Exception) {}
