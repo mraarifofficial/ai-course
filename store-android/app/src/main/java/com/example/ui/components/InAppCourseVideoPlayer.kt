@@ -318,7 +318,7 @@ private class UniversalPlayerJsBridge(
 
 
 /**
- * AUDIO DUBBED native controller (v7.9.17-test).
+ * AUDIO DUBBED native controller (v7.9.18-test).
  *
  * Pehle dubbed audio WebView ke andar Archive se stream hota tha aur
  * har timeupdate par drift>0.35 par audio.currentTime seek ho jata tha.
@@ -346,6 +346,9 @@ private class DubbedAudioBridge(private val appContext: Context) {
     private var appliedRate = 1.0f
     private var lastVideoTimeSec = 0.0
     private var lastSeekAtMs = 0L
+    // v7.9.18-test: seek complete hone tak start roko, warna audio
+    // shuru (0:00) se bajne lagta tha jab video 1:00 par hota tha.
+    private var pendingStartAfterSeek = false
 
     private fun evalJs(script: String) {
         mainHandler.post {
@@ -398,17 +401,28 @@ private class DubbedAudioBridge(private val appContext: Context) {
         player = null
         prepared = false
         active = false
+        pendingStartAfterSeek = false
     }
 
     @JavascriptInterface
-    fun load(url: String) {
+    fun load(url: String, timeSec: Double, paused: Boolean, rate: Double) {
         mainHandler.post {
             val want = url.trim()
+            // Switch ke waqt video ki asal position/state yahi se milti
+            // hai — pehle ye sirf sync() se aati thi jo Hindi chalte
+            // waqt band rehti thi, isliye audio 0:00 se shuru hota tha.
+            lastVideoTimeSec = timeSec
+            desiredPaused = paused
+            if (rate > 0.1) desiredRate = rate.toFloat()
             if (want.isEmpty()) { stopInternal(); return@post }
             if (want == currentUrl && (prepared || downloadJob?.isActive == true)) {
                 // Wahi track pehle se load/ready hai (PiP restore par
-                // baar-baar call aata hai) — dobara download/start mat karo.
-                if (prepared && active) evalJs("if (window.__dubbedReady) window.__dubbedReady();")
+                // baar-baar call aata hai) — dobara download mat karo,
+                // lekin video ki current position par sync zaroor karo.
+                if (prepared) {
+                    syncInternal(timeSec, paused, rate, 1)
+                    if (active) evalJs("if (window.__dubbedReady) window.__dubbedReady();")
+                }
                 return@post
             }
             generation++
@@ -430,14 +444,41 @@ private class DubbedAudioBridge(private val appContext: Context) {
                     val mp = MediaPlayer()
                     player = mp
                     mp.setDataSource(file.absolutePath)
+                    mp.setOnSeekCompleteListener {
+                        if (gen != generation) return@setOnSeekCompleteListener
+                        if (pendingStartAfterSeek) {
+                            pendingStartAfterSeek = false
+                            // Audio sirf tab chale jab video chal raha ho.
+                            if (!desiredPaused && prepared) {
+                                applyRate(mp)
+                                try { if (!mp.isPlaying) mp.start() } catch (_: Exception) {}
+                            }
+                        }
+                    }
                     mp.setOnPreparedListener {
                         if (gen != generation) return@setOnPreparedListener
                         prepared = true
                         active = true
                         appliedRate = 1.0f
-                        try { mp.seekTo((lastVideoTimeSec * 1000).toInt()) } catch (_: Exception) {}
+                        val targetMs = (lastVideoTimeSec * 1000).toInt().coerceAtLeast(0)
                         lastSeekAtMs = System.currentTimeMillis()
-                        if (!desiredPaused) {
+                        if (targetMs > 300) {
+                            // Pehle video wali position par seek, seek
+                            // complete hote hi start — 0:00 se awaaz
+                            // kabhi nahi aayegi.
+                            pendingStartAfterSeek = true
+                            try { mp.seekTo(targetMs) } catch (_: Exception) { pendingStartAfterSeek = false }
+                            // Safety: seek-complete na aaye to bhi atko mat.
+                            mainHandler.postDelayed({
+                                if (gen == generation && pendingStartAfterSeek) {
+                                    pendingStartAfterSeek = false
+                                    if (!desiredPaused && prepared) {
+                                        applyRate(mp)
+                                        try { if (!mp.isPlaying) mp.start() } catch (_: Exception) {}
+                                    }
+                                }
+                            }, 900)
+                        } else if (!desiredPaused) {
                             applyRate(mp)
                             try { mp.start() } catch (_: Exception) {}
                         }
@@ -477,31 +518,39 @@ private class DubbedAudioBridge(private val appContext: Context) {
 
     @JavascriptInterface
     fun sync(timeSec: Double, paused: Boolean, rate: Double, force: Int) {
-        mainHandler.post {
-            lastVideoTimeSec = timeSec
-            desiredPaused = paused
-            if (rate > 0.1) desiredRate = rate.toFloat()
-            val mp = player ?: return@post
-            if (!prepared) return@post
-            try {
-                val audioPosSec = mp.currentPosition / 1000.0
-                val drift = kotlin.math.abs(audioPosSec - timeSec)
-                val now = System.currentTimeMillis()
-                val minGap = if (force == 1) 300L else 1500L
-                if ((force == 1 || drift > 0.4) && now - lastSeekAtMs >= minGap) {
-                    if (drift > 0.05) {
-                        mp.seekTo((timeSec * 1000).toInt())
-                        lastSeekAtMs = now
-                    }
-                }
-                if (paused) {
-                    if (mp.isPlaying) mp.pause()
-                } else {
-                    applyRate(mp)
-                    if (!mp.isPlaying) mp.start()
-                }
-            } catch (_: Exception) {}
-        }
+        mainHandler.post { syncInternal(timeSec, paused, rate, force) }
+    }
+
+    private fun syncInternal(timeSec: Double, paused: Boolean, rate: Double, force: Int) {
+        lastVideoTimeSec = timeSec
+        desiredPaused = paused
+        if (rate > 0.1) desiredRate = rate.toFloat()
+        val mp = player ?: return
+        if (!prepared) return
+        try {
+            // RULE: audio sirf tab chale jab video chal raha ho.
+            // Pause sabse pehle, bina kisi shart ke.
+            if (paused) {
+                pendingStartAfterSeek = false
+                if (mp.isPlaying) mp.pause()
+            }
+            val audioPosSec = mp.currentPosition / 1000.0
+            val drift = kotlin.math.abs(audioPosSec - timeSec)
+            val now = System.currentTimeMillis()
+            // Force (switch/play/seek/pause) par gap wala rukawat nahi —
+            // pehle yahi gap switch ke baad sync rok deta tha.
+            // Bina force ke drift>0.4 par hi seek, 1.5s gap ke saath.
+            val shouldSeek = if (force == 1) drift > 0.05
+                             else drift > 0.4 && now - lastSeekAtMs >= 1500L
+            if (shouldSeek) {
+                mp.seekTo((timeSec * 1000).toInt().coerceAtLeast(0))
+                lastSeekAtMs = now
+            }
+            if (!paused && !pendingStartAfterSeek) {
+                applyRate(mp)
+                if (!mp.isPlaying) mp.start()
+            }
+        } catch (_: Exception) {}
     }
 
     @JavascriptInterface
@@ -510,6 +559,7 @@ private class DubbedAudioBridge(private val appContext: Context) {
     }
 
     fun stopInternal() {
+        desiredPaused = true
         generation++
         downloadJob?.cancel()
         downloadJob = null
@@ -3027,6 +3077,7 @@ fun buildUniversalPlayerHtml(
     var dubbedAudioUrl = "";
     var dubbedNativeActive = false;  // native audio asal me baj raha hai
     var dubbedLastSyncAt = 0;
+    var dubbedHeartbeat = null;
 
     function dubbedVideoEl() {
       return (typeof currentVideoEl !== 'undefined' && currentVideoEl)
@@ -3056,25 +3107,42 @@ fun buildUniversalPlayerHtml(
       } catch(e){}
     }
 
-    function syncDubbedAudio(forceSeek) {
-      if (!dubbedAudioUrl || !dubbedNativeActive) return;
+    // forceSeek=true wale state change (switch/play/pause/seek/end)
+    // kabhi throttle nahi honge — pehle pause wala sync throttle me
+    // gir jata tha aur audio bajta rehta tha. explicitPaused/
+    // explicitTime diye jayein to wahi bhejo (seek ke waqt
+    // currentTime purana ho sakta hai).
+    function syncDubbedAudio(forceSeek, explicitPaused, explicitTime) {
+      if (!dubbedAudioUrl) return;
       var v = dubbedVideoEl();
-      if (!v) return;
+      if (!v && explicitTime === undefined) return;
       var now = Date.now();
-      // timeupdate baar-baar aata hai: bridge call throttle karo,
-      // force (play/seek) hamesha turant jayega.
       if (!forceSeek && now - dubbedLastSyncAt < 250) return;
       dubbedLastSyncAt = now;
       try {
         if (window.AndroidDubbed && window.AndroidDubbed.sync) {
           window.AndroidDubbed.sync(
-            v.currentTime || 0,
-            !!(v.paused || v.ended),
-            v.playbackRate || 1,
+            (explicitTime !== undefined ? explicitTime : (v ? (v.currentTime || 0) : 0)),
+            (explicitPaused !== undefined ? !!explicitPaused : !!(v && (v.paused || v.ended))),
+            (v ? (v.playbackRate || 1) : 1),
             forceSeek ? 1 : 0
           );
         }
       } catch(e){}
+    }
+
+    // Dubbed select rehte hue har 500ms video ki asal halat native ko
+    // bhejo — koi event miss bhi ho jaye to audio video ke saath
+    // ruk/chal jayega. Audio sirf tab, jab video chal raha ho.
+    function startDubbedHeartbeat() {
+      if (dubbedHeartbeat) return;
+      dubbedHeartbeat = setInterval(function() {
+        if (!dubbedAudioUrl) { stopDubbedHeartbeat(); return; }
+        syncDubbedAudio(false);
+      }, 500);
+    }
+    function stopDubbedHeartbeat() {
+      if (dubbedHeartbeat) { clearInterval(dubbedHeartbeat); dubbedHeartbeat = null; }
     }
 
     // Native audio ready: abhi video mute karo aur sync karo.
@@ -3108,9 +3176,11 @@ fun buildUniversalPlayerHtml(
       var wantUrl = url || "";
       var v = dubbedVideoEl();
       if (!wantUrl) {
-        // Hindi (original) audio wapas
+        // Hindi (original) audio wapas — video time wahi rahega,
+        // sirf awaaz video ki apni ho jayegi.
         dubbedAudioUrl = "";
         dubbedNativeActive = false;
+        stopDubbedHeartbeat();
         hideDubbedToast();
         try { if (window.AndroidDubbed) window.AndroidDubbed.stop(); } catch(e){}
         if (v) v.muted = false;
@@ -3122,13 +3192,20 @@ fun buildUniversalPlayerHtml(
       }
       dubbedAudioUrl = wantUrl;
       dubbedNativeActive = false;
+      startDubbedHeartbeat();
       // Download ke dauran Hindi awaaz chalti rahegi, ready hote hi
-      // __dubbedReady par English switch ho jayega.
+      // __dubbedReady par English switch ho jayega — video ki
+      // current position se, shuru se nahi.
       if (v) v.muted = false;
       showDubbedToast("Audio load ho raha hai...");
       try {
         if (window.AndroidDubbed && window.AndroidDubbed.load) {
-          window.AndroidDubbed.load(wantUrl);
+          window.AndroidDubbed.load(
+            wantUrl,
+            v ? (v.currentTime || 0) : 0,
+            !!(v && (v.paused || v.ended)),
+            v ? (v.playbackRate || 1) : 1
+          );
         } else {
           window.__dubbedFailed();
         }
@@ -3138,6 +3215,7 @@ fun buildUniversalPlayerHtml(
     function stopDubbedAudio() {
       dubbedAudioUrl = "";
       dubbedNativeActive = false;
+      stopDubbedHeartbeat();
       hideDubbedToast();
       try { if (window.AndroidDubbed) window.AndroidDubbed.stop(); } catch(e){}
       var v = dubbedVideoEl();
@@ -3153,7 +3231,8 @@ fun buildUniversalPlayerHtml(
       video.onpause = function() {
         if (window.AndroidBridge && window.AndroidBridge.onPlayState) window.AndroidBridge.onPlayState(false);
         if (window.AndroidBridge && window.AndroidBridge.onPositionSnapshot) window.AndroidBridge.onPositionSnapshot(video.currentTime);
-        syncDubbedAudio(false);
+        // Pause = audio turant band, throttle bilkul nahi.
+        syncDubbedAudio(true, true, video.currentTime || 0);
       };
       video.ontimeupdate = function() {
         if (window.AndroidBridge && window.AndroidBridge.onTimeUpdate) {
@@ -3165,9 +3244,7 @@ fun buildUniversalPlayerHtml(
         if (window.AndroidBridge && window.AndroidBridge.onBuffering) window.AndroidBridge.onBuffering(true);
         // Video buffer ho to dubbed audio bhi ruk jaye; Hindi unmute
         // flip-flop nahi hoga (wahi glitch lagta tha).
-        if (dubbedNativeActive && window.AndroidDubbed) {
-          try { window.AndroidDubbed.sync(video.currentTime || 0, true, video.playbackRate || 1, 0); } catch(e){}
-        }
+        syncDubbedAudio(true, true, video.currentTime || 0);
       };
       video.onplaying = function() {
         if (window.AndroidBridge && window.AndroidBridge.onBuffering) window.AndroidBridge.onBuffering(false);
@@ -3175,13 +3252,13 @@ fun buildUniversalPlayerHtml(
       };
       video.onended = function() {
         if (window.AndroidBridge && window.AndroidBridge.onVideoCompleted) window.AndroidBridge.onVideoCompleted();
-        syncDubbedAudio(false);
+        syncDubbedAudio(true, true, video.currentTime || 0);
       };
       if (!video.dataset.dubbedWired) {
         video.dataset.dubbedWired = "1";
-        video.addEventListener('seeking', function() { syncDubbedAudio(true); });
-        video.addEventListener('seeked', function() { syncDubbedAudio(true); });
-        video.addEventListener('ratechange', function() { syncDubbedAudio(false); });
+        video.addEventListener('seeking', function() { syncDubbedAudio(true, !!(video.paused || video.ended), video.currentTime || 0); });
+        video.addEventListener('seeked', function() { syncDubbedAudio(true, !!(video.paused || video.ended), video.currentTime || 0); });
+        video.addEventListener('ratechange', function() { syncDubbedAudio(true); });
       }
       // Naya video element: dubbed asal me baj raha ho tabhi mute rakho,
       // load/fail ki halat me Hindi awaaz on (silent kabhi nahi)
@@ -3951,6 +4028,8 @@ fun buildUniversalPlayerHtml(
         window.lastYtPaused = false;
       }
       if (window.AndroidBridge && window.AndroidBridge.onPlayState) window.AndroidBridge.onPlayState(true);
+      // Play dabate hi audio video time se sync hokar chale.
+      setTimeout(function() { syncDubbedAudio(true); }, 60);
     };
 
     window.pauseVideo = function() {
@@ -3962,6 +4041,8 @@ fun buildUniversalPlayerHtml(
         window.lastYtPaused = true;
       }
       if (window.AndroidBridge && window.AndroidBridge.onPlayState) window.AndroidBridge.onPlayState(false);
+      // Pause dabate hi audio band — event ka intezaar nahi.
+      syncDubbedAudio(true, true, currentVideoEl ? (currentVideoEl.currentTime || 0) : undefined);
     };
 
     window.togglePlayPause = function() {
@@ -3980,6 +4061,8 @@ fun buildUniversalPlayerHtml(
     window.seekTo = function(sec) {
       var target = Math.max(0, sec);
       if (currentVideoEl) currentVideoEl.currentTime = target;
+      // Aage-piche: audio turant naye time par.
+      syncDubbedAudio(true, currentVideoEl ? !!(currentVideoEl.paused || currentVideoEl.ended) : undefined, target);
       sendIframeCommand("setCurrentTime", target);
       if (activeVideoType === "youtube") {
         if (ytPlayer && typeof ytPlayer.seekTo === 'function') ytPlayer.seekTo(target, true);
@@ -3995,6 +4078,7 @@ fun buildUniversalPlayerHtml(
         var next = Math.max(0, cur + delta);
         if (dur > 0 && next > dur) next = dur;
         currentVideoEl.currentTime = next;
+        syncDubbedAudio(true, !!(currentVideoEl.paused || currentVideoEl.ended), next);
       } else if (activeVideoType === "youtube") {
         var cur = 0;
         var dur = 0;
@@ -4012,7 +4096,7 @@ fun buildUniversalPlayerHtml(
 
     window.setSpeed = function(rate) {
       if (currentVideoEl) currentVideoEl.playbackRate = rate;
-      if (typeof syncDubbedAudio === 'function') syncDubbedAudio(false);
+      if (typeof syncDubbedAudio === 'function') syncDubbedAudio(true);
       sendIframeCommand("setPlaybackRate", rate);
       if (activeVideoType === "youtube") {
         if (ytPlayer && typeof ytPlayer.setPlaybackRate === 'function') ytPlayer.setPlaybackRate(rate);
