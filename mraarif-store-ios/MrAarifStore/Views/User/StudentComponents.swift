@@ -884,6 +884,8 @@ struct StudentVideoPlayerView: View {
     /// Course episode par capture protection ON (default); featured
     /// video jaise non-episode content par caller false bhejta hai.
     var protectContent: Bool = true
+    /// Audio Dubbed tracks (episode ke; khali = option nahi).
+    var dubbedTracks: [DubbedAudioTrack] = []
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var player: AVPlayer?
@@ -909,7 +911,8 @@ struct StudentVideoPlayerView: View {
                                 player: player,
                                 protectContent: protectContent,
                                 qualities: qualities,
-                                defaultQualityIndex: defaultQualityIndex)
+                                defaultQualityIndex: defaultQualityIndex,
+                                dubbedTracks: dubbedTracks)
                         } else if loadFailed {
                             // Stream nahi mila: platform page/control
                             // kabhi mat kholo, error + retry do.

@@ -456,6 +456,78 @@ struct AdminCourseFormView: View {
     }
 }
 
+// MARK: - Audio Dubbed tracks editor
+// Admin har track ka title khud likhta hai (English / Hindi / koi bhi
+// language) aur audio file ka direct link dalta hai. Player gear menu
+// me Quality / Playback ke niche "Audio Dubbed" me ye titles dikhte hain.
+struct AdminDubbedTracksEditor: View {
+    @Binding var tracks: [DubbedAudioTrack]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Audio Dubbed Tracks")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(AdminPalette.textMain)
+                Spacer()
+                Button {
+                    tracks.append(DubbedAudioTrack())
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 12, weight: .bold))
+                        Text("Add Track")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .foregroundColor(AppTheme.brandPrimary)
+                }
+                .buttonStyle(.plain)
+            }
+            Text("Player ke settings me Quality / Playback ke niche \"Audio Dubbed\" me ye titles dikhenge. Audio file ka direct link dalo (mp3/m4a).")
+                .font(.system(size: 11))
+                .foregroundColor(AppTheme.textSecondary)
+            ForEach(Array(tracks.enumerated()), id: \.offset) { index, _ in
+                HStack(alignment: .bottom, spacing: 8) {
+                    AdminTextField(
+                        label: "Title",
+                        text: $tracks[index].title,
+                        placeholder: "English")
+                        .frame(width: 110)
+                    AdminTextField(
+                        label: "Audio Link",
+                        text: $tracks[index].url,
+                        placeholder: "https://.../audio.m4a",
+                        keyboard: .URL,
+                        autocapitalization: .never)
+                    Button {
+                        tracks.remove(at: index)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(Color(red: 0.86, green: 0.15,
+                                                   blue: 0.15))
+                            .frame(width: 36, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove Track")
+                }
+            }
+        }
+    }
+}
+
+/// Save se pehle khali title/link wale track hatao, title khali ho to
+/// "English" default rakho taaki player menu me khali naam na aaye.
+func cleanedDubbedTracks(_ tracks: [DubbedAudioTrack]) -> [DubbedAudioTrack] {
+    tracks.compactMap { track in
+        let url = track.url.trimmingCharacters(in: .whitespaces)
+        guard !url.isEmpty else { return nil }
+        let title = track.title.trimmingCharacters(in: .whitespaces)
+        return DubbedAudioTrack(
+            title: title.isEmpty ? "English" : title, url: url)
+    }
+}
+
 // MARK: - Manage Episodes (Android alag dialog)
 
 struct AdminManageEpisodesView: View {
@@ -475,6 +547,7 @@ struct AdminManageEpisodesView: View {
     @State private var newDuration = ""
     @State private var newNotesUrl = ""
     @State private var newIsFree = false
+    @State private var newDubbedTracks: [DubbedAudioTrack] = []
 
     init(course: Course) {
         _course = State(initialValue: course)
@@ -546,6 +619,8 @@ struct AdminManageEpisodesView: View {
                                 }
                             }
                             .tint(AppTheme.brandPrimary)
+                            AdminDubbedTracksEditor(
+                                tracks: $newDubbedTracks)
                             AdminSaveButton(
                                 title: "Publish Episode to Course",
                                 isSaving: isSaving,
@@ -639,12 +714,14 @@ struct AdminManageEpisodesView: View {
         episode.duration = newDuration.trimmingCharacters(in: .whitespaces)
         episode.notesUrl = newNotesUrl.trimmingCharacters(in: .whitespaces)
         episode.isFree = newIsFree
+        episode.dubbedTracks = cleanedDubbedTracks(newDubbedTracks)
         course.episodes.append(episode)
         newTitle = ""
         newVideoUrl = ""
         newDuration = ""
         newNotesUrl = ""
         newIsFree = false
+        newDubbedTracks = []
         showAddForm = false
         persist()
     }
@@ -707,6 +784,7 @@ struct AdminEditEpisodeView: View {
                             }
                         }
                         .tint(AppTheme.brandPrimary)
+                        AdminDubbedTracksEditor(tracks: $draft.dubbedTracks)
                     }
 
                     AdminDialogButtons(
@@ -715,6 +793,7 @@ struct AdminEditEpisodeView: View {
                         onConfirm: {
                             var updated = draft
                             updated.episodeNumber = Int(numberText) ?? draft.episodeNumber
+                            updated.dubbedTracks = cleanedDubbedTracks(draft.dubbedTracks)
                             onSave(updated)
                             dismiss()
                         }

@@ -177,7 +177,9 @@ struct StudentCourseDetailView: View {
         .sheet(item: $playingEpisode) { episode in
             StudentVideoPlayerView(
                 title: "Ep. \(episode.episodeNumber): \(episode.title)",
-                videoUrl: episode.videoUrl
+                videoUrl: episode.videoUrl,
+                dubbedTracks: episode.effectiveDubbedTracks(
+                    courseId: course.id)
             )
         }
         .alert("Course Locked", isPresented: Binding(
@@ -324,7 +326,10 @@ struct StudentCourseDetailView: View {
                 // AVPlayerLayer + PiP + capture protection wala player
                 // (EpisodeVideoPlayerView.swift). Back karne par
                 // playing episode PiP me chalta rehta hai.
-                EpisodeVideoPlayerView(player: inlinePlayer)
+                EpisodeVideoPlayerView(
+                    player: inlinePlayer,
+                    dubbedTracks: episode.effectiveDubbedTracks(
+                        courseId: course.id))
             } else if let episode = selectedEpisode, !canWatch(episode) {
                 Color.black.opacity(0.53)
                 VStack(spacing: 6) {

@@ -86,6 +86,15 @@ enum AdminTab: String, CaseIterable {
 
 // MARK: - Course
 
+/// Admin ke diye hue dubbed audio track: title admin khud likhta hai
+/// (English / Hindi / koi bhi language), url direct audio file ka link.
+/// Android DubbedAudioTrack jaisa hi JSON shape: {"title":..,"url":..}
+struct DubbedAudioTrack: Identifiable, Codable, Equatable, Hashable {
+    var title: String = ""
+    var url: String = ""
+    var id: String { title + "|" + url }
+}
+
 struct CourseEpisode: Identifiable, Codable, Equatable, Hashable {
     var id: String = ""
     var episodeNumber: Int = 1
@@ -95,11 +104,30 @@ struct CourseEpisode: Identifiable, Codable, Equatable, Hashable {
     var duration: String = ""
     var notesUrl: String = ""
     var isFree: Bool = false
+    /// Audio Dubbed tracks (admin episode edit me add karta hai).
+    /// Khali ho to player settings me "Audio Dubbed" option nahi dikhta.
+    var dubbedTracks: [DubbedAudioTrack] = []
+
+    /// Player ko dene wale tracks. Android parity: USA Full Course
+    /// Episode 1 par admin track na ho to English dubbed fallback
+    /// (64 kbps Archive audio) chalta hai.
+    func effectiveDubbedTracks(courseId: String) -> [DubbedAudioTrack] {
+        let valid = dubbedTracks.filter {
+            !$0.url.trimmingCharacters(in: .whitespaces).isEmpty
+        }
+        if !valid.isEmpty { return valid }
+        if courseId == "course_38141114" && episodeNumber == 1 {
+            return [DubbedAudioTrack(
+                title: "English",
+                url: "https://archive.org/download/english-audio-ep1/Episode01-English-Dubbed-64k.m4a")]
+        }
+        return []
+    }
 }
 
 extension CourseEpisode {
     enum CodingKeys: String, CodingKey {
-        case id, episodeNumber, title, description, videoUrl, duration, notesUrl, isFree
+        case id, episodeNumber, title, description, videoUrl, duration, notesUrl, isFree, dubbedTracks
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -111,6 +139,7 @@ extension CourseEpisode {
         duration = c.flexString(.duration)
         notesUrl = c.flexString(.notesUrl)
         isFree = c.flexBool(.isFree)
+        dubbedTracks = c.flexArray(DubbedAudioTrack.self, .dubbedTracks)
     }
 }
 

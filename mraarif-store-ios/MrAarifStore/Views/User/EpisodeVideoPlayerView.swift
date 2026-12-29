@@ -277,6 +277,22 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
     /// Quality list (ek se zyada ho tabhi menu dikhta hai).
     let qualities: [EpisodeVideoQuality]
     @Published private(set) var selectedQualityIndex: Int
+    /// Audio Dubbed tracks (admin ke diye hue). Khali ho to gear
+    /// menu me "Audio Dubbed" option nahi dikhta.
+    let dubbedTracks: [DubbedAudioTrack]
+    /// -1 = Hindi (original) audio, 0.. = dubbedTracks[index]
+    @Published private(set) var selectedDubbedIndex = -1
+    @Published private(set) var isDubbedLoading = false
+    @Published private(set) var dubbedMessage: String?
+    /// Playback speed (gear menu). Long-press 2x isse alag hai.
+    @Published private(set) var playbackRate: Float = 1
+    /// Dubbed audio ka alag player — video muted rehta hai jab
+    /// dubbed track chal raha ho. Sirf current episode ka audio:
+    /// session khatm/replace hote hi ye band ho jata hai.
+    private var dubbedPlayer: AVPlayer?
+    private var dubbedDownloadTask: Task<Void, Never>?
+    private var lastDubbedSeekAt = Date.distantPast
+    private var dubbedMessageWorkItem: DispatchWorkItem?
     private(set) var pipController: AVPictureInPictureController?
 
     @Published private(set) var isPlaying = false
@@ -326,11 +342,15 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
 
     init(player: AVPlayer, protectContent: Bool, allowsPiP: Bool = true,
          qualities: [EpisodeVideoQuality] = [],
-         defaultQualityIndex: Int = 0) {
+         defaultQualityIndex: Int = 0,
+         dubbedTracks: [DubbedAudioTrack] = []) {
         self.player = player
         self.protectContent = protectContent
         self.allowsPiP = allowsPiP
         self.qualities = qualities
+        self.dubbedTracks = dubbedTracks.filter {
+            !$0.url.trimmingCharacters(in: .whitespaces).isEmpty
+        }
         self.selectedQualityIndex = qualities.indices.contains(
             defaultQualityIndex) ? defaultQualityIndex : 0
         self.layerView = EpisodePlayerLayerView(player: player)
@@ -369,6 +389,7 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
                itemDuration.isFinite, itemDuration > 0 {
                 self.duration = itemDuration
             }
+            self.syncDubbedAudio()
         }
 
         let center = NotificationCenter.default
@@ -416,6 +437,9 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
     }
 
     deinit {
+        dubbedDownloadTask?.cancel()
+        dubbedPlayer?.pause()
+        dubbedMessageWorkItem?.cancel()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
         }
@@ -456,11 +480,16 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
         if hasEnded {
             hasEnded = false
             player.seek(to: .zero)
+            seekDubbedAudio(to: 0)
         }
         // play() rate ko 1 par le aata hai — purana 2x flag saaf karo.
         isTwoXActive = false
         player.play()
+        if playbackRate != 1 {
+            player.rate = playbackRate
+        }
         refreshSecureMode()
+        syncDubbedAudio(forceSeek: true)
     }
 
     func seek(to seconds: Double) {
@@ -473,6 +502,9 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
             toleranceBefore: CMTime(seconds: 0.5, preferredTimescale: 600),
             toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600)
         )
+        // Dubbed audio bhi wahi timeline par jaye; video paused hai
+        // to audio paused hi rahega (seek se play nahi hoga).
+        seekDubbedAudio(to: target)
     }
 
     /// ±10s buttons / double-tap seek. currentTime 0.5s wale
@@ -517,6 +549,172 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
         refreshSecureMode()
     }
 
+    // MARK: - Playback speed + Audio Dubbed
+
+    func setPlaybackRate(_ rate: Float) {
+        playbackRate = rate
+        if wantsToPlay && !isTwoXActive {
+            player.rate = rate
+        }
+        syncDubbedAudio()
+    }
+
+    /// Gear menu se track chuna: -1 = Hindi (original), warna
+    /// dubbedTracks[index]. Download ke dauraan Hindi chalta rehta
+    /// hai; dubbed audio ready hokar timeline par sync ho tabhi
+    /// video mute hota hai. Fail ho to Hindi par wapas + message.
+    func selectDubbedTrack(_ index: Int) {
+        guard index == -1 || dubbedTracks.indices.contains(index) else {
+            return
+        }
+        dubbedDownloadTask?.cancel()
+        dubbedDownloadTask = nil
+        isDubbedLoading = false
+        if index == -1 {
+            selectedDubbedIndex = -1
+            stopDubbedAudio()
+            player.isMuted = false
+            return
+        }
+        let track = dubbedTracks[index]
+        guard let remoteURL = URL(string: track.url.trimmingCharacters(
+            in: .whitespaces)) else {
+            showDubbedMessage("Audio link sahi nahi hai")
+            return
+        }
+        isDubbedLoading = true
+        dubbedDownloadTask = Task { [weak self] in
+            let localURL = await Self.cachedDubbedAudioURL(remoteURL)
+            guard let self, !Task.isCancelled else { return }
+            await MainActor.run {
+                self.isDubbedLoading = false
+                guard let localURL else {
+                    // Hindi hi chalta rahega, selection nahi badlega.
+                    self.showDubbedMessage(
+                        "Audio load nahi hua, Hindi chal raha hai")
+                    return
+                }
+                self.selectedDubbedIndex = index
+                let audio = AVPlayer(url: localURL)
+                audio.volume = 1.0
+                self.dubbedPlayer = audio
+                // Pehle timeline par seek, phir mute + sync — switch
+                // jis second par kiya, audio wahi se chalega.
+                let position = self.player.currentTime().seconds
+                self.seekDubbedAudio(to: position.isFinite ? position : 0)
+                self.player.isMuted = true
+                self.syncDubbedAudio(forceSeek: true)
+            }
+        }
+    }
+
+    /// Audio file pehle cache me download hoti hai (streaming par
+    /// glitch aata tha), phir local file se play hoti hai.
+    private static func cachedDubbedAudioURL(
+        _ remoteURL: URL
+    ) async -> URL? {
+        let cacheDir = FileManager.default.urls(
+            for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("dubbed-audio", isDirectory: true)
+        guard let cacheDir else { return nil }
+        try? FileManager.default.createDirectory(
+            at: cacheDir, withIntermediateDirectories: true)
+        // URL ka stable hash file naam hai — wahi track dobara
+        // chunne par download nahi hoga.
+        var hash: UInt64 = 1469598103934665603
+        for byte in remoteURL.absoluteString.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1099511628211
+        }
+        let ext = remoteURL.pathExtension.isEmpty
+            ? "m4a" : remoteURL.pathExtension
+        let localURL = cacheDir.appendingPathComponent(
+            "\(hash).\(ext)")
+        if FileManager.default.fileExists(atPath: localURL.path) {
+            return localURL
+        }
+        guard let (tempURL, response) = try? await URLSession.shared
+            .download(from: remoteURL),
+              (response as? HTTPURLResponse).map({
+                  (200..<300).contains($0.statusCode)
+              }) ?? true else {
+            return nil
+        }
+        do {
+            try FileManager.default.moveItem(at: tempURL, to: localURL)
+            return localURL
+        } catch {
+            // Dusri baar me cache ban gaya ho to wahi use karo.
+            return FileManager.default.fileExists(atPath: localURL.path)
+                ? localURL : nil
+        }
+    }
+
+    private func seekDubbedAudio(to seconds: Double) {
+        guard selectedDubbedIndex >= 0, let dubbedPlayer else { return }
+        lastDubbedSeekAt = Date()
+        dubbedPlayer.seek(
+            to: CMTime(seconds: max(seconds, 0),
+                       preferredTimescale: 600),
+            toleranceBefore: CMTime(seconds: 0.1,
+                                    preferredTimescale: 600),
+            toleranceAfter: CMTime(seconds: 0.1,
+                                   preferredTimescale: 600))
+    }
+
+    /// Acceptance rule: dubbed audio sirf tab chalega jab video
+    /// playing hai. Pause/buffering/end/back = audio band. Play par
+    /// timeline sync karke chalega, drift 0.4s se zyada ho to seek.
+    /// Video ki speed kabhi audio ke liye nahi badli jati.
+    private func syncDubbedAudio(forceSeek: Bool = false) {
+        guard selectedDubbedIndex >= 0, let dubbedPlayer else { return }
+        let videoPlaying = player.timeControlStatus == .playing
+            && !hasEnded
+        guard videoPlaying else {
+            if dubbedPlayer.timeControlStatus != .paused {
+                dubbedPlayer.pause()
+            }
+            return
+        }
+        let videoTime = player.currentTime().seconds
+        let audioTime = dubbedPlayer.currentTime().seconds
+        let drift = (videoTime.isFinite && audioTime.isFinite)
+            ? abs(videoTime - audioTime) : 0
+        let seekCooldownDone = Date().timeIntervalSince(
+            lastDubbedSeekAt) > 1.0
+        if forceSeek || (drift > 0.4 && seekCooldownDone) {
+            seekDubbedAudio(to: videoTime.isFinite ? videoTime : 0)
+        }
+        let targetRate = player.rate > 0 ? player.rate : playbackRate
+        if dubbedPlayer.timeControlStatus == .paused
+            || dubbedPlayer.rate != targetRate {
+            dubbedPlayer.rate = targetRate
+        }
+    }
+
+    private func stopDubbedAudio() {
+        dubbedDownloadTask?.cancel()
+        dubbedDownloadTask = nil
+        isDubbedLoading = false
+        dubbedPlayer?.pause()
+        dubbedPlayer = nil
+        if selectedDubbedIndex >= 0 {
+            selectedDubbedIndex = -1
+            player.isMuted = false
+        }
+    }
+
+    private func showDubbedMessage(_ message: String) {
+        dubbedMessage = message
+        dubbedMessageWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.dubbedMessage = nil
+        }
+        dubbedMessageWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5,
+                                      execute: workItem)
+    }
+
     // MARK: - Long-press 2x
 
     /// Hold shuru: sirf playing/buffering (wantsToPlay) par rate 2x.
@@ -529,6 +727,7 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
         rateBeforeTwoX = player.rate > 0 ? player.rate : 1
         isTwoXActive = true
         player.rate = 2
+        syncDubbedAudio()
         return true
     }
 
@@ -540,6 +739,7 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
         isTwoXActive = false
         if wantsToPlay {
             player.rate = rateBeforeTwoX
+            syncDubbedAudio()
         }
     }
 
@@ -575,6 +775,10 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
             isTwoXActive = false
         }
         refreshSecureMode()
+        // Audio sirf tab jab video playing hai: pause/buffering/end
+        // par dubbed audio turant rukta hai, play par timeline se
+        // sync hokar chalta hai.
+        syncDubbedAudio()
     }
 
     // MARK: - Capture protection (sirf playing state me)
@@ -688,6 +892,9 @@ final class EpisodePlayerSession: NSObject, ObservableObject {
         pipStartRequested = false
         pipController?.stopPictureInPicture()
         player.pause()
+        // Naya episode aa gaya — purane episode ka dubbed audio
+        // bilkul band, do audio ek saath nahi chalenge.
+        stopDubbedAudio()
         refreshSecureMode()
     }
 
@@ -953,13 +1160,16 @@ struct EpisodeVideoPlayerView: View {
     var allowsPiP: Bool = true
     var qualities: [EpisodeVideoQuality] = []
     var defaultQualityIndex: Int = 0
+    /// Audio Dubbed tracks (khali = gear menu me option nahi).
+    var dubbedTracks: [DubbedAudioTrack] = []
 
     var body: some View {
         EpisodePlayerContentView(player: player,
                                  protectContent: protectContent,
                                  allowsPiP: allowsPiP,
                                  qualities: qualities,
-                                 defaultQualityIndex: defaultQualityIndex)
+                                 defaultQualityIndex: defaultQualityIndex,
+                                 dubbedTracks: dubbedTracks)
             .id(ObjectIdentifier(player))
     }
 }
@@ -984,11 +1194,13 @@ private struct EpisodePlayerContentView: View {
 
     init(player: AVPlayer, protectContent: Bool, allowsPiP: Bool,
          qualities: [EpisodeVideoQuality] = [],
-         defaultQualityIndex: Int = 0) {
+         defaultQualityIndex: Int = 0,
+         dubbedTracks: [DubbedAudioTrack] = []) {
         _session = StateObject(wrappedValue: EpisodePlayerSession(
             player: player, protectContent: protectContent,
             allowsPiP: allowsPiP, qualities: qualities,
-            defaultQualityIndex: defaultQualityIndex))
+            defaultQualityIndex: defaultQualityIndex,
+            dubbedTracks: dubbedTracks))
     }
 
     var body: some View {
@@ -1020,6 +1232,9 @@ private struct EpisodePlayerContentView: View {
                 }
                 if session.isTwoXActive {
                     twoXIndicator
+                }
+                if session.isDubbedLoading || session.dubbedMessage != nil {
+                    dubbedStatusPill
                 }
             }
             .frame(width: geometry.size.width,
@@ -1176,6 +1391,32 @@ private struct EpisodePlayerContentView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
+    private var dubbedStatusPill: some View {
+        VStack {
+            Spacer()
+            HStack(spacing: 8) {
+                if session.isDubbedLoading {
+                    ProgressView()
+                        .tint(.white)
+                        .scaleEffect(0.8)
+                    Text("Audio load ho raha hai...")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                } else if let message = session.dubbedMessage {
+                    Text(message)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.black.opacity(0.6))
+            .clipShape(Capsule())
+            .padding(.bottom, 64)
+        }
+        .allowsHitTesting(false)
+    }
+
     private var twoXIndicator: some View {
         VStack {
             HStack(spacing: 4) {
@@ -1242,34 +1483,83 @@ private struct EpisodePlayerContentView: View {
         VStack {
             HStack(spacing: 8) {
                 Spacer()
-                if session.qualities.count > 1 {
-                    Menu {
-                        ForEach(Array(session.qualities.enumerated()),
-                                id: \.element.id) { index, quality in
-                            Button {
-                                session.switchQuality(to: index)
-                                scheduleHideControls()
-                            } label: {
-                                if index == session.selectedQualityIndex {
-                                    Label(quality.label,
-                                          systemImage: "checkmark")
-                                } else {
-                                    Text(quality.label)
+                // Gear settings: Quality, Playback speed, aur unke
+                // niche Audio Dubbed (sirf dubbed track ho tab).
+                // Platform ka apna menu kabhi nahi khulta.
+                Menu {
+                    if session.qualities.count > 1 {
+                        Menu("Quality") {
+                            ForEach(Array(session.qualities.enumerated()),
+                                    id: \.element.id) { index, quality in
+                                Button {
+                                    session.switchQuality(to: index)
+                                    scheduleHideControls()
+                                } label: {
+                                    if index == session.selectedQualityIndex {
+                                        Label(quality.label,
+                                              systemImage: "checkmark")
+                                    } else {
+                                        Text(quality.label)
+                                    }
                                 }
                             }
                         }
-                    } label: {
-                        Text(session.qualities[
-                            session.selectedQualityIndex].label)
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .frame(height: 38)
-                            .background(Color.black.opacity(0.35))
-                            .clipShape(Capsule())
                     }
-                    .accessibilityLabel("Video quality")
+                    Menu("Playback speed") {
+                        ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 2],
+                                id: \.self) { rate in
+                            Button {
+                                session.setPlaybackRate(rate)
+                                scheduleHideControls()
+                            } label: {
+                                if rate == session.playbackRate {
+                                    Label(Self.rateText(rate),
+                                          systemImage: "checkmark")
+                                } else {
+                                    Text(Self.rateText(rate))
+                                }
+                            }
+                        }
+                    }
+                    if !session.dubbedTracks.isEmpty {
+                        Menu("Audio Dubbed") {
+                            Button {
+                                session.selectDubbedTrack(-1)
+                                scheduleHideControls()
+                            } label: {
+                                if session.selectedDubbedIndex == -1 {
+                                    Label("Hindi",
+                                          systemImage: "checkmark")
+                                } else {
+                                    Text("Hindi")
+                                }
+                            }
+                            ForEach(Array(session.dubbedTracks.enumerated()),
+                                    id: \.offset) { index, track in
+                                Button {
+                                    session.selectDubbedTrack(index)
+                                    scheduleHideControls()
+                                } label: {
+                                    if index == session.selectedDubbedIndex {
+                                        Label(track.title,
+                                              systemImage: "checkmark")
+                                    } else {
+                                        Text(track.title)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 38)
+                        .background(Color.black.opacity(0.35))
+                        .clipShape(Circle())
+                        .contentShape(Circle())
                 }
+                .accessibilityLabel("Settings")
                 // Native VideoPlayer hatne se AirPlay na jaye.
                 EpisodeRoutePicker()
                     .frame(width: 38, height: 38)
@@ -1425,6 +1715,10 @@ private struct EpisodePlayerContentView: View {
                 }
             }
         }
+    }
+
+    private static func rateText(_ rate: Float) -> String {
+        rate == 1 ? "Normal" : String(format: "%gx", rate)
     }
 
     private static func timeText(_ seconds: Double) -> String {
@@ -1585,41 +1879,83 @@ final class EpisodeFullscreenPlayerViewController: UIViewController,
         // Featured (allowsPiP=false) fullscreen me PiP button hi
         // nahi dikhega, baaki controls same rahenge.
         pipButton.isHidden = !session.allowsPiP
-        // Quality menu (sirf ek se zyada quality ho tab).
+        // Gear settings menu: Quality, Playback speed, unke niche
+        // Audio Dubbed (sirf dubbed track ho tab) — inline jaisa hi.
         let qualityButton = UIButton(type: .system)
         qualityButton.tintColor = .white
         qualityButton.backgroundColor = UIColor.black
             .withAlphaComponent(0.35)
         qualityButton.layer.cornerRadius = 19
-        qualityButton.titleLabel?.font = .boldSystemFont(ofSize: 12)
-        qualityButton.contentEdgeInsets = UIEdgeInsets(
-            top: 0, left: 12, bottom: 0, right: 12)
-        qualityButton.accessibilityLabel = "Video quality"
+        qualityButton.setImage(
+            UIImage(systemName: "gearshape.fill"), for: .normal)
+        qualityButton.accessibilityLabel = "Settings"
         qualityButton.showsMenuAsPrimaryAction = true
-        qualityButton.isHidden = session.qualities.count <= 1
+        qualityButton.widthAnchor.constraint(
+            equalToConstant: 38).isActive = true
         qualityButton.heightAnchor.constraint(
             equalToConstant: 38).isActive = true
         let updateQualityButton = { [weak qualityButton, session] in
             guard let qualityButton else { return }
-            qualityButton.setTitle(
-                session.qualities.indices.contains(
-                    session.selectedQualityIndex)
-                    ? session.qualities[session.selectedQualityIndex].label
-                    : "",
-                for: .normal)
-            qualityButton.menu = UIMenu(children:
-                session.qualities.enumerated().map { index, quality in
+            var children: [UIMenuElement] = []
+            if session.qualities.count > 1 {
+                children.append(UIMenu(
+                    title: "Quality",
+                    children: session.qualities.enumerated().map {
+                        index, quality in
+                        UIAction(
+                            title: quality.label,
+                            state: index == session.selectedQualityIndex
+                                ? .on : .off
+                        ) { [weak session] _ in
+                            session?.switchQuality(to: index)
+                        }
+                    }))
+            }
+            children.append(UIMenu(
+                title: "Playback speed",
+                children: [Float(0.5), 0.75, 1, 1.25, 1.5, 2].map {
+                    rate in
                     UIAction(
-                        title: quality.label,
-                        state: index == session.selectedQualityIndex
+                        title: rate == 1
+                            ? "Normal" : String(format: "%gx", rate),
+                        state: rate == session.playbackRate ? .on : .off
+                    ) { [weak session] _ in
+                        session?.setPlaybackRate(rate)
+                    }
+                }))
+            if !session.dubbedTracks.isEmpty {
+                var audioActions: [UIAction] = [UIAction(
+                    title: "Hindi",
+                    state: session.selectedDubbedIndex == -1
+                        ? .on : .off
+                ) { [weak session] _ in
+                    session?.selectDubbedTrack(-1)
+                }]
+                audioActions += session.dubbedTracks.enumerated().map {
+                    index, track in
+                    UIAction(
+                        title: track.title,
+                        state: index == session.selectedDubbedIndex
                             ? .on : .off
                     ) { [weak session] _ in
-                        session?.switchQuality(to: index)
+                        session?.selectDubbedTrack(index)
                     }
-                })
+                }
+                children.append(UIMenu(
+                    title: "Audio Dubbed", children: audioActions))
+            }
+            qualityButton.menu = UIMenu(children: children)
         }
         updateQualityButton()
         session.$selectedQualityIndex
+            .receive(on: DispatchQueue.main)
+            .sink { _ in updateQualityButton() }
+            .store(in: &cancellables)
+        session.$selectedDubbedIndex
+            .receive(on: DispatchQueue.main)
+            .sink { _ in updateQualityButton() }
+            .store(in: &cancellables)
+        session.$playbackRate
             .receive(on: DispatchQueue.main)
             .sink { _ in updateQualityButton() }
             .store(in: &cancellables)
